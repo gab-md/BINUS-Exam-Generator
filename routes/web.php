@@ -1,0 +1,71 @@
+<?php
+
+use App\Http\Controllers\LoginController;
+use App\Http\Controllers\PageController;
+use Illuminate\Support\Facades\Route;
+
+// ---------- Guests ----------
+Route::middleware('guest')->group(function () {
+    Route::get('/login', [LoginController::class, 'showLogin'])->name('login');
+    Route::post('/login', [LoginController::class, 'login'])->name('login.submit');
+    Route::get('/forgot-password', [LoginController::class, 'showForgotPassword'])->name('password.request');
+    Route::post('/forgot-password', [LoginController::class, 'resetPasswordInPage'])
+        ->middleware('throttle:5,1')->name('password.email');
+});
+
+// ---------- Logged in, before the password has been changed ----------
+Route::middleware('auth')->group(function () {
+    Route::post('/logout', [LoginController::class, 'logout'])->name('logout');
+    Route::get('/change-password', [LoginController::class, 'showChangePassword'])->name('password.change.form');
+    Route::post('/change-password', [LoginController::class, 'changePassword'])->name('password.change.update');
+});
+
+// ---------- The app ----------
+Route::middleware(['auth', 'password.changed', 'pic'])->group(function () {
+    // Default page per role: SCC -> exam generate, Deputy -> exam recheck, Lecturer -> documents
+    Route::get('/', [PageController::class, 'home'])->name('home');
+
+    // Documents (view/download for everyone; upload form is on the same page)
+    Route::get('/documents', [PageController::class, 'documents'])->name('documents.index');
+    Route::get('/documents/{document}/download', [PageController::class, 'downloadDocument'])->name('documents.download');
+    Route::post('/documents', [PageController::class, 'uploadDocument'])->middleware('role:scc,deputy')->name('documents.store');
+
+    // Lecturer notifications (shown inside the web page)
+    Route::post('/notifications/{notification}/dismiss', [PageController::class, 'dismissNotification'])->name('notifications.dismiss');
+
+    // Lecturer: fill in exam questions
+    Route::middleware('role:lecturer')->group(function () {
+        Route::get('/questions', [PageController::class, 'questions'])->name('questions.index');
+        Route::get('/questions/create', [PageController::class, 'createQuestion'])->name('questions.create');
+        Route::post('/questions', [PageController::class, 'storeQuestion'])->name('questions.store');
+    });
+
+    // View one exam (lecturer: own exams; SCC/Deputy: everything submitted)
+    Route::get('/questions/{question}', [PageController::class, 'showQuestion'])->whereNumber('question')->name('questions.show');
+
+    // SCC and Deputy can revise / update exam content
+    Route::middleware('role:scc,deputy')->group(function () {
+        Route::get('/questions/{question}/edit', [PageController::class, 'editQuestion'])->whereNumber('question')->name('questions.edit');
+        Route::put('/questions/{question}', [PageController::class, 'updateQuestion'])->whereNumber('question')->name('questions.update');
+        Route::get('/exam-recheck', [PageController::class, 'examRecheck'])->name('exam-recheck');
+    });
+
+    // SCC
+    Route::middleware('role:scc')->group(function () {
+        Route::get('/exam-generate', [PageController::class, 'examGenerate'])->name('exam-generate');
+        Route::post('/questions/{question}/generate', [PageController::class, 'generateQuestion'])->whereNumber('question')->name('questions.generate');
+        Route::post('/questions/{question}/approve', [PageController::class, 'approveQuestion'])->whereNumber('question')->name('questions.approve');
+        Route::get('/pic-assignments', [PageController::class, 'picAssignments'])->name('pic-assignments.index');
+        Route::post('/pic-assignments', [PageController::class, 'savePicAssignment'])->name('pic-assignments.store');
+        Route::delete('/pic-assignments/{assignment}', [PageController::class, 'deletePicAssignment'])->name('pic-assignments.destroy');
+    });
+
+    // Deputy (the Copy Center is deputy only; the Deputy never "approves", only finalizes)
+    Route::middleware('role:deputy')->group(function () {
+        Route::post('/questions/{question}/request-revision', [PageController::class, 'requestRevision'])->whereNumber('question')->name('questions.request-revision');
+        Route::post('/questions/{question}/finalize', [PageController::class, 'finalizeQuestion'])->whereNumber('question')->name('questions.finalize');
+        Route::get('/copy-center', [PageController::class, 'copyCenter'])->name('copy-center.index');
+        Route::get('/copy-center/{job}', [PageController::class, 'showCopyCenterJob'])->name('copy-center.show');
+        Route::post('/copy-center/{job}', [PageController::class, 'updateCopyCenterJob'])->name('copy-center.update');
+    });
+});
