@@ -14,24 +14,9 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        // Which lecturers teach which course (only these can be made PIC).
-        Schema::create('course_lecturer', function (Blueprint $table) {
-            $table->id();
-            $table->foreignId('course_id')->constrained()->cascadeOnDelete();
-            $table->foreignId('user_id')->constrained()->cascadeOnDelete();
-            $table->unique(['course_id', 'user_id']);
-        });
-
-        // One PIC per course per class type (global / regular).
-        Schema::create('course_pic_assignments', function (Blueprint $table) {
-            $table->id();
-            $table->foreignId('course_id')->constrained()->cascadeOnDelete();
-            $table->string('class_type'); // global | regular
-            $table->foreignId('lecturer_id')->constrained('users')->cascadeOnDelete();
-            $table->foreignId('assigned_by')->nullable()->constrained('users')->nullOnDelete();
-            $table->timestamps();
-            $table->unique(['course_id', 'class_type']);
-        });
+        // Removed for now: course_lecturer, course_pic_assignments, users.
+        // Columns that used to point at users are plain integers (no foreign key)
+        // because accounts live in users__deputy / users__scc / users__lecturer.
 
         Schema::create('exam_documents', function (Blueprint $table) {
             $table->id();
@@ -40,7 +25,7 @@ return new class extends Migration
             $table->string('title')->nullable();
             $table->string('file_path');
             $table->string('original_name');
-            $table->foreignId('uploaded_by')->constrained('users')->cascadeOnDelete();
+            $table->unsignedInteger('uploaded_by'); // deputy/SCC account id
             $table->timestamps();
         });
 
@@ -49,7 +34,7 @@ return new class extends Migration
             $table->string('title')->nullable();
             $table->foreignId('course_id')->constrained()->cascadeOnDelete();
             $table->string('class_type'); // global | regular
-            $table->foreignId('lecturer_id')->constrained('users')->cascadeOnDelete();
+            $table->unsignedInteger('lecturer_id'); // users__lecturer.id
             $table->longText('content')->nullable(); // JSON: sections > sub-sections
             // draft | submitted | generated | revision_requested | approved | finalized
             $table->string('status')->default('draft');
@@ -69,7 +54,7 @@ return new class extends Migration
 
         Schema::create('lecturer_notifications', function (Blueprint $table) {
             $table->id();
-            $table->foreignId('user_id')->constrained()->cascadeOnDelete();
+            $table->unsignedInteger('user_id'); // users__lecturer.id
             $table->string('message');
             $table->timestamp('read_at')->nullable();
             $table->timestamps();
@@ -82,8 +67,6 @@ return new class extends Migration
         Schema::dropIfExists('copy_center_jobs');
         Schema::dropIfExists('exam_questions');
         Schema::dropIfExists('exam_documents');
-        Schema::dropIfExists('course_pic_assignments');
-        Schema::dropIfExists('course_lecturer');
         Schema::dropIfExists('courses');
     }
 };
