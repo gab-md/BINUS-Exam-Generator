@@ -4,7 +4,6 @@
 
 @section('content')
 <h2>Forgot Password</h2>
-<p>Enter your email and choose a new password. It is changed right here on this page; no email is sent.</p>
 
 <form method="POST" action="{{ route('password.email') }}">
     @csrf

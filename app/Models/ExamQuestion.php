@@ -52,13 +52,28 @@ class ExamQuestion extends Model
         return $this->content['sections'] ?? [];
     }
 
-    public static function blankSub(): array
+    public static function blankSubquestion(): array
     {
-        return ['title' => '', 'lo' => '', 'question' => ''];
+        return ['text' => '', 'points' => 0, 'lo' => []];
+    }
+
+    public static function blankQuestion(): array
+    {
+        return [
+            'question' => '',
+            'points' => 0,
+            'lo' => [],
+            'subquestions' => [],
+        ];
     }
 
     public static function blankSection(): array
     {
-        return ['title' => '', 'lo' => '', 'subsections' => [self::blankSub()]];
+        return [
+            'title' => '',
+            'percentage' => 100,
+            'lo' => [],
+            'questions' => [self::blankQuestion()],
+        ];
     }
 }

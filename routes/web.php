@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\ExamImportController;
 use App\Http\Controllers\LoginController;
 use App\Http\Controllers\PageController;
 use Illuminate\Support\Facades\Route;
@@ -21,7 +22,7 @@ Route::middleware('auth')->group(function () {
 });
 
 // ---------- The app ----------
-Route::middleware(['auth', 'password.changed', 'pic'])->group(function () {
+Route::middleware(['auth', 'password.changed'])->group(function () {
     // Default page per role: SCC -> exam generate, Deputy -> exam recheck, Lecturer -> documents
     Route::get('/', [PageController::class, 'home'])->name('home');
 
@@ -48,6 +49,10 @@ Route::middleware(['auth', 'password.changed', 'pic'])->group(function () {
         Route::get('/questions/{question}/edit', [PageController::class, 'editQuestion'])->whereNumber('question')->name('questions.edit');
         Route::put('/questions/{question}', [PageController::class, 'updateQuestion'])->whereNumber('question')->name('questions.update');
         Route::get('/exam-recheck', [PageController::class, 'examRecheck'])->name('exam-recheck');
+
+        // Excel import
+        Route::get('/import', [ExamImportController::class, 'form']);
+        Route::post('/import', [ExamImportController::class, 'import']);
     });
 
     // SCC

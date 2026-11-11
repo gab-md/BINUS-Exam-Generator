@@ -14,7 +14,7 @@
     @csrf
     @method('PUT')
     @include('questions._buttons', ['mode' => 'edit'])
-    @include('questions._fields', ['title' => old('title', $question->title), 'sections' => old('sections', $sections)])
+    @include('questions._fields', ['sections' => old('sections', $sections)])
     @include('questions._buttons', ['mode' => 'edit'])
 </form>
 <p><a href="{{ route('questions.show', $question) }}">Cancel</a></p>

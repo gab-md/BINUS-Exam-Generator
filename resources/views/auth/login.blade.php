@@ -5,14 +5,6 @@
 @section('content')
 <h2>Login</h2>
 
-{{-- A lecturer that is not a PIC gets this popup --}}
-@if(session('non_pic_popup'))
-    <dialog open>
-        <p>{{ session('non_pic_popup') }}</p>
-        <form method="dialog"><button>OK</button></form>
-    </dialog>
-@endif
-
 @if(session('status'))
     <p role="status"><strong>{{ session('status') }}</strong></p>
 @endif

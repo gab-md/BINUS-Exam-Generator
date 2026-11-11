@@ -30,25 +30,12 @@ class LoginController extends Controller
 
         $user = Auth::user();
 
-        // A lecturer can only use the app after SCC has assigned them as PIC.
-        if ($user->isLecturer() && !CoursePicAssignment::where('lecturer_id', $user->id)->exists()) {
-            Auth::logout();
-            $request->session()->invalidate();
-            $request->session()->regenerateToken();
-
-            return redirect()->route('login')
-                ->with('non_pic_popup', self::NON_PIC_MESSAGE)
-                ->withInput($request->only('email'));
-        }
-
         $request->session()->regenerate();
 
-        // First login: force the change-password page (it shows the reminder popup).
         if ($user->must_change_password) {
             return redirect()->route('password.change.form');
         }
 
-        // "/" sends each role to its default page.
         return redirect('/');
     }
 
@@ -66,7 +53,6 @@ class LoginController extends Controller
         return view('auth.forgot-password');
     }
 
-    /** Forgot password: reset directly on the web page, no email is sent. */
     public function resetPasswordInPage(Request $request)
     {
         $validated = $request->validate([
@@ -79,7 +65,7 @@ class LoginController extends Controller
             return back()->withErrors(['email' => 'No account was found with that email address.'])->onlyInput('email');
         }
 
-        $user->password = $validated['password']; // hashed by the model cast
+        $user->password = $validated['password'];
         $user->must_change_password = false;
         $user->setRememberToken(Str::random(60));
         $user->save();

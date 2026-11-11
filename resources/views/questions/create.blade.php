@@ -21,7 +21,7 @@
     </p>
 
     @include('questions._buttons', ['mode' => 'create'])
-    @include('questions._fields', ['title' => old('title', $title), 'sections' => old('sections', $sections)])
+    @include('questions._fields', ['sections' => old('sections', $sections)])
     @include('questions._buttons', ['mode' => 'create'])
 </form>
 @endsection
