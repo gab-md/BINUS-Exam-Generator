@@ -1,30 +1,167 @@
-{{-- Exam title, then sections > sub-sections. Every section and sub-section has a Learning Outcome (LO). --}}
-<p><label for="title">Exam title</label><br>
-    <input type="text" id="title" name="title" value="{{ $title }}" size="60" maxlength="255"></p>
+@php
+    $multipleSections = count($sections) > 1;
+    $totalSecPercentage = array_sum(array_map(fn($s) => (float)($s['percentage'] ?? 0), $sections));
+    $totalQuestionPoints = 0;
+    foreach ($sections as $s) {
+        $qList = $s['questions'] ?? $s['subsections'] ?? [];
+        foreach ($qList as $q) {
+            if (!empty($q['subquestions'])) {
+                foreach ($q['subquestions'] as $sq) {
+                    $totalQuestionPoints += (float)($sq['points'] ?? 0);
+                }
+            } else {
+                $totalQuestionPoints += (float)($q['points'] ?? 0);
+            }
+        }
+    }
+@endphp
+
+@if($multipleSections)
+    <div style="background-color: #fff3cd; border: 1px solid #ffeeba; color: #856404; padding: 10px; margin-bottom: 15px; border-radius: 4px;">
+        <strong>Warning / Notice:</strong> You have multiple sections. Section percentage cannot be 0%. Please reassign percentages so they total exactly 100%.
+    </div>
+@endif
+
+<div style="margin-bottom: 15px; font-weight: bold; padding: 10px; background: #eef2f7; border-radius: 4px;">
+    Total Section Percentage: <span style="{{ round($totalSecPercentage, 2) != 100 ? 'color: red;' : 'color: green;' }}">{{ $totalSecPercentage }}% / 100%</span>
+    &nbsp;|&nbsp;
+    Total Question Points: <span style="{{ round($totalQuestionPoints, 2) != 100 ? 'color: red;' : 'color: green;' }}">{{ $totalQuestionPoints }} / 100</span>
+</div>
 
 @foreach($sections as $i => $section)
-    <fieldset>
-        <legend>Section {{ $i + 1 }}</legend>
-        <p><label for="s{{ $i }}_title">Section title</label><br>
-            <input type="text" id="s{{ $i }}_title" name="sections[{{ $i }}][title]" value="{{ $section['title'] ?? '' }}" size="60" maxlength="255"></p>
-        <p><label for="s{{ $i }}_lo">Section LO (learning outcome)</label><br>
-            <textarea id="s{{ $i }}_lo" name="sections[{{ $i }}][lo]" rows="2" cols="60">{{ $section['lo'] ?? '' }}</textarea></p>
+    @php
+        $secLo = is_array($section['lo'] ?? null) ? $section['lo'] : (empty($section['lo']) ? [] : [(string)$section['lo']]);
+        $secPercentage = $section['percentage'] ?? (count($sections) === 1 ? 100 : 0);
+        $questions = $section['questions'] ?? $section['subsections'] ?? [];
+    @endphp
+    <fieldset style="margin-bottom: 25px; padding: 15px; border: 2px solid #ccc; border-radius: 6px;">
+        <legend>
+            <strong style="font-size: 1.1em;">Section {{ $i + 1 }}</strong>
+            <button type="submit" name="action" value="remove_section_{{ $i }}" onclick="return confirm('Are you sure you want to remove Section {{ $i + 1 }}?')" style="color: red; margin-left: 12px; cursor: pointer;">Remove Section</button>
+        </legend>
 
-        @foreach(($section['subsections'] ?? []) as $j => $sub)
-            <fieldset>
-                <legend>Sub-section {{ $i + 1 }}.{{ $j + 1 }}</legend>
-                <p><label for="s{{ $i }}_{{ $j }}_title">Sub-section title</label><br>
-                    <input type="text" id="s{{ $i }}_{{ $j }}_title" name="sections[{{ $i }}][subsections][{{ $j }}][title]" value="{{ $sub['title'] ?? '' }}" size="60" maxlength="255"></p>
-                <p><label for="s{{ $i }}_{{ $j }}_lo">Sub-section LO</label><br>
-                    <textarea id="s{{ $i }}_{{ $j }}_lo" name="sections[{{ $i }}][subsections][{{ $j }}][lo]" rows="2" cols="60">{{ $sub['lo'] ?? '' }}</textarea></p>
-                <p><label for="s{{ $i }}_{{ $j }}_q">Question</label><br>
-                    <textarea id="s{{ $i }}_{{ $j }}_q" name="sections[{{ $i }}][subsections][{{ $j }}][question]" rows="4" cols="60">{{ $sub['question'] ?? '' }}</textarea></p>
+        <p>
+            <label for="s{{ $i }}_title"><strong>Section Title</strong></label><br>
+            <input type="text" id="s{{ $i }}_title" name="sections[{{ $i }}][title]" value="{{ $section['title'] ?? '' }}" size="50" maxlength="255" placeholder="e.g. Section A">
+        </p>
+
+        <p>
+            <label for="s{{ $i }}_percentage"><strong>Section Percentage (%)</strong></label><br>
+            <input type="number" id="s{{ $i }}_percentage" name="sections[{{ $i }}][percentage]" value="{{ $secPercentage }}" min="0" max="100" step="any" style="width: 90px;"> %
+            @if($multipleSections && (float)$secPercentage <= 0)
+                <span style="color: red; font-size: 0.9em; margin-left: 5px;">* Cannot be 0%! Please specify percentage.</span>
+            @endif
+        </p>
+
+        <p>
+            <strong>Section LO:</strong><br>
+            @foreach(['LO1', 'LO2', 'LO3', 'LO4'] as $loOpt)
+                <label style="margin-right: 15px; display: inline-block;">
+                    <input type="checkbox" name="sections[{{ $i }}][lo][]" value="{{ $loOpt }}" @checked(in_array($loOpt, $secLo))>
+                    {{ $loOpt }}
+                </label>
+            @endforeach
+        </p>
+
+        <hr style="border-top: 1px solid #ddd; margin: 15px 0;">
+
+        <h4 style="margin: 10px 0;">Questions in Section {{ $i + 1 }}</h4>
+
+        @foreach($questions as $j => $q)
+            @php
+                $qLo = is_array($q['lo'] ?? null) ? $q['lo'] : (empty($q['lo']) ? [] : [(string)$q['lo']]);
+                $subquestions = $q['subquestions'] ?? [];
+                $hasSubqs = !empty($subquestions);
+            @endphp
+            <fieldset style="margin-bottom: 18px; padding: 12px; background-color: #fafafa; border: 1px solid #bbb; border-radius: 4px;">
+                <legend>
+                    <strong>Question {{ $j + 1 }}</strong>
+                    <button type="submit" name="action" value="remove_question_{{ $i }}_{{ $j }}" onclick="return confirm('Remove Question {{ $j + 1 }}?')" style="color: red; margin-left: 10px; cursor: pointer;">Remove Question</button>
+                </legend>
+
+                <p style="margin-top: 5px;">
+                    <label for="s{{ $i }}_q{{ $j }}_text"><strong>Question:</strong></label><br>
+                    <textarea id="s{{ $i }}_q{{ $j }}_text" name="sections[{{ $i }}][questions][{{ $j }}][question]" rows="3" cols="70" placeholder="Type question directly here...">{{ $q['question'] ?? '' }}</textarea>
+                </p>
+
+                @if(!$hasSubqs)
+                    <div style="margin-bottom: 10px; padding: 8px; background: #fff; border: 1px solid #e2e8f0; border-radius: 4px;">
+                        <p style="margin: 5px 0;">
+                            <label for="s{{ $i }}_q{{ $j }}_points"><strong>Points:</strong></label>
+                            <input type="number" id="s{{ $i }}_q{{ $j }}_points" name="sections[{{ $i }}][questions][{{ $j }}][points]" value="{{ $q['points'] ?? 0 }}" min="0" max="100" step="any" style="width: 80px;">
+                        </p>
+
+                        <p style="margin: 5px 0;">
+                            <strong>Question LO:</strong><br>
+                            @foreach(['LO1', 'LO2', 'LO3', 'LO4'] as $loOpt)
+                                <label style="margin-right: 15px; display: inline-block;">
+                                    <input type="checkbox" name="sections[{{ $i }}][questions][{{ $j }}][lo][]" value="{{ $loOpt }}" @checked(in_array($loOpt, $qLo))>
+                                    {{ $loOpt }}
+                                </label>
+                            @endforeach
+                        </p>
+                    </div>
+                @else
+                    <input type="hidden" name="sections[{{ $i }}][questions][{{ $j }}][points]" value="0">
+                @endif
+
+                {{-- Subquestions block --}}
+                <div style="margin-left: 20px; margin-top: 10px;">
+                    @if($hasSubqs)
+                        <h5 style="margin: 5px 0; color: #2c5282;">Subquestions for Question {{ $j + 1 }}:</h5>
+                    @endif
+
+                    @foreach($subquestions as $k => $sq)
+                        @php
+                            $sqLo = is_array($sq['lo'] ?? null) ? $sq['lo'] : (empty($sq['lo']) ? [] : [(string)$sq['lo']]);
+                            $sqLetter = chr(97 + $k);
+                        @endphp
+                        <div style="border-left: 3px solid #3182ce; background: #fff; padding: 10px; margin-bottom: 10px; border-radius: 0 4px 4px 0;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
+                                <strong>Subquestion {{ $j + 1 }}.{{ $sqLetter }}</strong>
+                                <button type="submit" name="action" value="remove_subquestion_{{ $i }}_{{ $j }}_{{ $k }}" onclick="return confirm('Remove Subquestion {{ $j + 1 }}.{{ $sqLetter }}?')" style="color: red; cursor: pointer; font-size: 0.85em;">Remove Subquestion</button>
+                            </div>
+
+                            <p style="margin: 5px 0;">
+                                <label for="s{{ $i }}_q{{ $j }}_sq{{ $k }}_text">Subquestion text:</label><br>
+                                <textarea id="s{{ $i }}_q{{ $j }}_sq{{ $k }}_text" name="sections[{{ $i }}][questions][{{ $j }}][subquestions][{{ $k }}][text]" rows="2" cols="65" placeholder="Type subquestion directly here...">{{ $sq['text'] ?? '' }}</textarea>
+                            </p>
+
+                            <p style="margin: 5px 0;">
+                                <label for="s{{ $i }}_q{{ $j }}_sq{{ $k }}_points"><strong>Points:</strong></label>
+                                <input type="number" id="s{{ $i }}_q{{ $j }}_sq{{ $k }}_points" name="sections[{{ $i }}][questions][{{ $j }}][subquestions][{{ $k }}][points]" value="{{ $sq['points'] ?? 0 }}" min="0" max="100" step="any" style="width: 75px;">
+                            </p>
+
+                            <p style="margin: 5px 0;">
+                                <strong>Subquestion LO:</strong><br>
+                                @foreach(['LO1', 'LO2', 'LO3', 'LO4'] as $loOpt)
+                                    <label style="margin-right: 12px; display: inline-block;">
+                                        <input type="checkbox" name="sections[{{ $i }}][questions][{{ $j }}][subquestions][{{ $k }}][lo][]" value="{{ $loOpt }}" @checked(in_array($loOpt, $sqLo))>
+                                        {{ $loOpt }}
+                                    </label>
+                                @endforeach
+                            </p>
+                        </div>
+                    @endforeach
+
+                    <button type="submit" name="action" value="add_subquestion_{{ $i }}_{{ $j }}" style="background: #edf2f7; border: 1px solid #cbd5e0; padding: 4px 10px; cursor: pointer; border-radius: 4px; font-size: 0.9em;">
+                        + Add Subquestion ({{ $j + 1 }}.{{ chr(97 + count($subquestions)) }})
+                    </button>
+                </div>
             </fieldset>
         @endforeach
 
-        <button type="submit" name="action" value="add_subsection_{{ $i }}">Add sub-section to section {{ $i + 1 }}</button>
+        <p style="margin-top: 15px;">
+            <button type="submit" name="action" value="add_question_{{ $i }}" style="background: #ebf8ff; border: 1px solid #bee3f8; padding: 6px 14px; cursor: pointer; border-radius: 4px; font-weight: 500;">
+                + Add Question to Section {{ $i + 1 }}
+            </button>
+        </p>
     </fieldset>
 @endforeach
 
-<p><button type="submit" name="action" value="add_section">Add section</button></p>
-<p><small>"Add" buttons save what you typed and show a new empty block.</small></p>
+<p>
+    <button type="submit" name="action" value="add_section" style="padding: 8px 16px; font-size: 1em; cursor: pointer;">
+        + Add New Section
+    </button>
+</p>
+<p><small style="color: #666;">Tip: Any Add / Remove action automatically preserves your work and reloads the form.</small></p>

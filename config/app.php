@@ -17,4 +17,6 @@ return [
     'maintenance' => [
         'driver' => 'file',
     ],
+
+    'import_default_password' => env('IMPORT_DEFAULT_PASSWORD'),
 ];

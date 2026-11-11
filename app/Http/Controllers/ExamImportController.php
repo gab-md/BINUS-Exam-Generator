@@ -23,7 +23,7 @@ class ExamImportController extends Controller
     {
         $request->validate(['file' => 'required|file|mimes:xlsx|max:5120']);
 
-        $defaultPassword = env('IMPORT_DEFAULT_PASSWORD');
+        $defaultPassword = config('app.import_default_password');
         if (!$defaultPassword) {
             return back()->withErrors(['file' => 'IMPORT_DEFAULT_PASSWORD is not set in .env']);
         }
@@ -44,7 +44,7 @@ class ExamImportController extends Controller
         }
         $emailCol = Coordinate::stringFromColumnIndex($emailIdx + 1);
 
-        $courses = $lecturers = $lecEmail = $emailOwner = $problems = [];
+        $courses = $lecturers = $lecEmail = $emailOwner = $lecturerCourses = $problems = [];
 
         for ($r = 2; $r <= $sheet->getHighestDataRow(); $r++) {
             $code = trim((string) $sheet->getCell("C$r")->getValue());
@@ -74,6 +74,10 @@ class ExamImportController extends Controller
                 'is_pic' => (int) (($lecturers[$lcode]['is_pic'] ?? 0) || $isPic),
             ];
 
+            if ($code !== '') {
+                $lecturerCourses[$lcode][$code] = true;
+            }
+
             if ($email !== ''){
                 if (isset($lecEmail[$lcode]) && $lecEmail[$lcode] !== $email){
                     $problems[] = "Row $r: $lcode has two different emails";
@@ -97,20 +101,53 @@ class ExamImportController extends Controller
         }
 
         $hash = Hash::make($defaultPassword);
-        $users = [];
-        foreach ($lecEmail as $lcode => $email) {
-            $users[] = [
-                'lecturer_code' => $lcode,
-                'email' => $email,
-                'password' => $hash,
-                'must_change_password' => 1
-            ];
-        }
+        $now  = now();
 
-        DB::transaction(function () use ($courses, $lecturers, $users) {
+        DB::transaction(function () use ($courses, $lecturers, $lecEmail, $lecturerCourses, $hash, $now) {
             DB::table('course_list')->upsert(array_values($courses), ['course_code'], ['course_name']);
             DB::table('lecturer_list')->upsert(array_values($lecturers), ['lecturer_code'], ['lecturer_name', 'is_pic']);
-            DB::table('users__lecturer')->upsert($users, ['email'], ['lecturer_code']);
+
+            foreach ($courses as $c) {
+                DB::table('courses')->upsert(
+                    [['name' => $c['course_name'], 'created_at' => $now, 'updated_at' => $now]],
+                    ['name'],
+                    ['updated_at']
+                );
+            }
+
+            $userRows = [];
+            foreach ($lecEmail as $lcode => $email) {
+                $userRows[] = [
+                    'name'                 => $lecturers[$lcode]['lecturer_name'],
+                    'email'                => $email,
+                    'password'             => $hash,
+                    'role'                 => 'lecturer',
+                    'must_change_password' => 1,
+                    'created_at'           => $now,
+                    'updated_at'           => $now,
+                ];
+            }
+            DB::table('users')->upsert($userRows, ['email'], ['name', 'updated_at']);
+
+            foreach ($lecturerCourses as $lcode => $courseCodes) {
+                $email = $lecEmail[$lcode] ?? null;
+                if (!$email) continue;
+                $userId = DB::table('users')->where('email', $email)->value('id');
+                if (!$userId) continue;
+
+                foreach (array_keys($courseCodes) as $courseCode) {
+                    $courseName = $courses[$courseCode]['course_name'] ?? null;
+                    if (!$courseName) continue;
+                    $courseId = DB::table('courses')->where('name', $courseName)->value('id');
+                    if (!$courseId) continue;
+
+                    DB::table('course_lecturer')->upsert(
+                        [['course_id' => $courseId, 'user_id' => $userId, 'created_at' => $now, 'updated_at' => $now]],
+                        ['course_id', 'user_id'],
+                        ['updated_at']
+                    );
+                }
+            }
         });
 
         return back()->with('status', count($courses) . ' courses, ' . count($lecturers) . ' lecturers imported.');

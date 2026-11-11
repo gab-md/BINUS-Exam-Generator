@@ -14,10 +14,6 @@ use Illuminate\Validation\Rule;
 
 class PageController extends Controller
 {
-    // =====================================================================
-    // Home: each role lands on its own default page
-    // =====================================================================
-
     public function home()
     {
         return match (auth()->user()->role) {
@@ -26,10 +22,6 @@ class PageController extends Controller
             default => redirect()->route('documents.index'),
         };
     }
-
-    // =====================================================================
-    // Documents (list + upload form on the same page)
-    // =====================================================================
 
     public function documents()
     {
@@ -76,7 +68,6 @@ class PageController extends Controller
             'uploaded_by' => auth()->id(),
         ]);
 
-        // The DDPS can be uploaded at the start or midway. Tell the lecturers in the page.
         if ($validated['type'] === 'DDPS') {
             $this->notifyLecturers($hadDdps
                 ? 'The DDPS has been updated by the Deputy. Please check the latest version in Documents.'
@@ -109,7 +100,6 @@ class PageController extends Controller
         return back();
     }
 
-    /** What each role may upload. */
     private function uploadTypesFor(string $role): array
     {
         return match ($role) {
@@ -123,7 +113,6 @@ class PageController extends Controller
         };
     }
 
-    /** In-page notification for every lecturer that is a PIC. */
     private function notifyLecturers(string $message): void
     {
         $ids = CoursePicAssignment::distinct()->pluck('lecturer_id');
@@ -131,10 +120,6 @@ class PageController extends Controller
             LecturerNotification::create(['user_id' => $id, 'message' => $message]);
         }
     }
-
-    // =====================================================================
-    // SCC: assign PIC (only among the lecturers that teach the course)
-    // =====================================================================
 
     public function picAssignments()
     {
@@ -165,7 +150,6 @@ class PageController extends Controller
             ['lecturer_id' => $validated['lecturer_id'], 'assigned_by' => auth()->id()]
         );
 
-        // Unfinished exams of this class go to the new PIC.
         ExamQuestion::where('course_id', $validated['course_id'])
             ->where('class_type', $validated['class_type'])
             ->whereIn('status', ['draft', 'submitted'])
@@ -180,10 +164,6 @@ class PageController extends Controller
 
         return redirect()->route('pic-assignments.index')->with('success', 'PIC assignment removed.');
     }
-
-    // =====================================================================
-    // Lecturer: exam questions (sections > sub-sections, with LO)
-    // =====================================================================
 
     public function questions()
     {
@@ -209,11 +189,10 @@ class PageController extends Controller
             $selected = (int) $request->query('assignment');
         }
 
-        $title = $draft?->title ?? '';
         $sections = $draft?->sections() ?: [ExamQuestion::blankSection()];
         $ddps = ExamDocument::where('type', 'DDPS')->latest('id')->first();
 
-        return view('questions.create', compact('assignments', 'draft', 'selected', 'title', 'sections', 'ddps'));
+        return view('questions.create', compact('assignments', 'draft', 'selected', 'sections', 'ddps'));
     }
 
     public function storeQuestion(Request $request)
@@ -235,16 +214,20 @@ class PageController extends Controller
                 ->where('lecturer_id', auth()->id())->where('status', 'draft')->firstOrFail();
         }
 
-        // "Add section" / "Add sub-section" buttons: save as draft and come back with the new empty slot.
-        if ($action === 'add_section' || str_starts_with($action, 'add_subsection_')) {
+        if ($action === 'add_section'
+            || str_starts_with($action, 'add_question_')
+            || str_starts_with($action, 'add_subquestion_')
+            || str_starts_with($action, 'remove_section_')
+            || str_starts_with($action, 'remove_question_')
+            || str_starts_with($action, 'remove_subquestion_')) {
             $sections = $this->addSlot($sections, $action);
-            $draft = $this->saveDraft($draft, $assignment, $validated['title'] ?? '', $sections);
+            $draft = $this->saveDraft($draft, $assignment, $sections);
 
             return redirect()->route('questions.create', ['draft' => $draft->id]);
         }
 
         if ($action === 'save_draft') {
-            $draft = $this->saveDraft($draft, $assignment, $validated['title'] ?? '', $sections);
+            $draft = $this->saveDraft($draft, $assignment, $sections);
 
             return redirect()->route('questions.create', ['draft' => $draft->id])->with('success', 'Draft saved.');
         }
@@ -252,18 +235,17 @@ class PageController extends Controller
         abort_unless($action === 'submit', 422);
 
         $clean = $this->stripEmpty($sections);
-        $errors = $this->completenessErrors($validated['title'] ?? '', $clean);
+        $errors = $this->completenessErrors($clean);
         if ($errors) {
             return back()->withErrors($errors)->withInput();
         }
 
-        $draft = $this->saveDraft($draft, $assignment, $validated['title'], $clean);
+        $draft = $this->saveDraft($draft, $assignment, $clean);
         $draft->update(['status' => 'submitted']);
 
         return redirect()->route('questions.index')->with('success', 'Exam questions submitted to SCC.');
     }
 
-    /** Course classes the logged-in lecturer is PIC for. */
     private function myAssignments()
     {
         $assignments = CoursePicAssignment::with('course')
@@ -273,10 +255,13 @@ class PageController extends Controller
         return $assignments;
     }
 
-    private function saveDraft(?ExamQuestion $draft, CoursePicAssignment $assignment, string $title, array $sections): ExamQuestion
+    private function saveDraft(?ExamQuestion $draft, CoursePicAssignment $assignment, array $sections): ExamQuestion
     {
+        $firstSecTitle = !empty($sections[0]['title']) ? $sections[0]['title'] : 'Exam Questions';
+        $title = $assignment->label() . ' - ' . $firstSecTitle;
+
         $values = [
-            'title' => $title !== '' ? $title : null,
+            'title' => $title,
             'course_id' => $assignment->course_id,
             'class_type' => $assignment->class_type,
             'content' => ['sections' => $sections],
@@ -290,10 +275,6 @@ class PageController extends Controller
 
         return ExamQuestion::create($values + ['lecturer_id' => auth()->id(), 'status' => 'draft']);
     }
-
-    // =====================================================================
-    // Viewing exams
-    // =====================================================================
 
     public function showQuestion(ExamQuestion $question)
     {
@@ -313,10 +294,6 @@ class PageController extends Controller
         return view('questions.show', compact('question', 'canEdit'));
     }
 
-    // =====================================================================
-    // SCC / Deputy: revise or update exam content
-    // =====================================================================
-
     public function editQuestion(ExamQuestion $question)
     {
         abort_unless($this->canEdit($question), 403, 'This exam cannot be edited at its current stage.');
@@ -335,28 +312,29 @@ class PageController extends Controller
         $sections = $this->readSections($request);
         $action = $validated['action'];
 
-        if ($action === 'add_section' || str_starts_with($action, 'add_subsection_')) {
+        if ($action === 'add_section'
+            || str_starts_with($action, 'add_question_')
+            || str_starts_with($action, 'add_subquestion_')
+            || str_starts_with($action, 'remove_section_')
+            || str_starts_with($action, 'remove_question_')
+            || str_starts_with($action, 'remove_subquestion_')) {
             $sections = $this->addSlot($sections, $action);
-            $question->update(['title' => $validated['title'] ?? $question->title, 'content' => ['sections' => $sections]]);
+            $question->update(['content' => ['sections' => $sections]]);
 
             return redirect()->route('questions.edit', $question);
         }
 
         $clean = $this->stripEmpty($sections);
-        $errors = $this->completenessErrors($validated['title'] ?? '', $clean);
+        $errors = $this->completenessErrors($clean);
         if ($errors) {
             return back()->withErrors($errors)->withInput();
         }
 
-        $question->update(['title' => $validated['title'], 'content' => ['sections' => $clean]]);
+        $question->update(['content' => ['sections' => $clean]]);
 
         return redirect()->route('questions.show', $question)->with('success', 'Exam updated.');
     }
 
-    /**
-     * SCC can revise an exam before it is approved (including after the Deputy asked for a revision).
-     * The Deputy can update an approved/finalized exam as long as it has not gone to print yet.
-     */
     private function canEdit(ExamQuestion $question): bool
     {
         $role = auth()->user()->role;
@@ -376,10 +354,6 @@ class PageController extends Controller
 
         return false;
     }
-
-    // =====================================================================
-    // SCC: Exam Generate tab, Exam Recheck tab
-    // =====================================================================
 
     public function examGenerate()
     {
@@ -403,7 +377,6 @@ class PageController extends Controller
         return redirect()->route('exam-recheck')->with('popup', 'Successfully generated! Please recheck it and approve.');
     }
 
-    /** Exam Recheck: SCC rechecks and approves; the Deputy reviews approved exams and finalizes. */
     public function examRecheck()
     {
         if (auth()->user()->role === 'scc') {
@@ -428,10 +401,6 @@ class PageController extends Controller
         return redirect()->route('exam-recheck')->with('success', 'Exam approved and sent to the Deputy.');
     }
 
-    // =====================================================================
-    // Deputy: request revision / finalize (no approve button)
-    // =====================================================================
-
     public function requestRevision(Request $request, ExamQuestion $question)
     {
         abort_unless($question->status === 'approved', 422, 'Only approved exams can be sent back to SCC.');
@@ -450,15 +419,10 @@ class PageController extends Controller
 
         $question->update(['status' => 'finalized', 'finalized_at' => now()]);
 
-        // Finalized exams are immediately "Ready" in the Copy Center, no file upload needed.
         CopyCenterJob::firstOrCreate(['exam_question_id' => $question->id], ['status' => 'ready']);
 
         return redirect()->route('exam-recheck')->with('success', 'Exam finalized and marked Ready in the Copy Center.');
     }
-
-    // =====================================================================
-    // Copy Center (Deputy only)
-    // =====================================================================
 
     public function copyCenter()
     {
@@ -488,40 +452,70 @@ class PageController extends Controller
         return redirect()->route('copy-center.show', $job)->with('success', 'Copy Center status updated.');
     }
 
-    // =====================================================================
-    // Helpers for the sections / sub-sections form
-    // =====================================================================
-
     private function contentRules(): array
     {
         return [
-            'title' => ['nullable', 'string', 'max:255'],
             'sections' => ['nullable', 'array', 'max:20'],
             'sections.*.title' => ['nullable', 'string', 'max:255'],
-            'sections.*.lo' => ['nullable', 'string', 'max:2000'],
-            'sections.*.subsections' => ['nullable', 'array', 'max:20'],
-            'sections.*.subsections.*.title' => ['nullable', 'string', 'max:255'],
-            'sections.*.subsections.*.lo' => ['nullable', 'string', 'max:2000'],
-            'sections.*.subsections.*.question' => ['nullable', 'string', 'max:10000'],
+            'sections.*.percentage' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'sections.*.lo' => ['nullable', 'array'],
+            'sections.*.lo.*' => ['string'],
+            'sections.*.questions' => ['nullable', 'array', 'max:50'],
+            'sections.*.questions.*.question' => ['nullable', 'string', 'max:10000'],
+            'sections.*.questions.*.points' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'sections.*.questions.*.lo' => ['nullable', 'array'],
+            'sections.*.questions.*.lo.*' => ['string'],
+            'sections.*.questions.*.subquestions' => ['nullable', 'array', 'max:50'],
+            'sections.*.questions.*.subquestions.*.text' => ['nullable', 'string', 'max:10000'],
+            'sections.*.questions.*.subquestions.*.points' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'sections.*.questions.*.subquestions.*.lo' => ['nullable', 'array'],
+            'sections.*.questions.*.subquestions.*.lo.*' => ['string'],
         ];
     }
 
     private function readSections(Request $request): array
     {
         $sections = [];
-        foreach ((array) $request->input('sections', []) as $section) {
-            $subs = [];
-            foreach ((array) ($section['subsections'] ?? []) as $sub) {
-                $subs[] = [
-                    'title' => trim((string) ($sub['title'] ?? '')),
-                    'lo' => trim((string) ($sub['lo'] ?? '')),
-                    'question' => trim((string) ($sub['question'] ?? '')),
+        foreach ((array) $request->input('sections', []) as $secData) {
+            // Support backward compatibility if 'subsections' was used previously
+            $qList = $secData['questions'] ?? $secData['subsections'] ?? [];
+            $questions = [];
+
+            foreach ((array) $qList as $qData) {
+                $subquestions = [];
+                foreach ((array) ($qData['subquestions'] ?? []) as $sqData) {
+                    $sqLo = is_array($sqData['lo'] ?? null)
+                        ? array_values($sqData['lo'])
+                        : (empty($sqData['lo']) ? [] : [(string)$sqData['lo']]);
+
+                    $subquestions[] = [
+                        'text' => trim((string) ($sqData['text'] ?? '')),
+                        'points' => (float) ($sqData['points'] ?? 0),
+                        'lo' => $sqLo,
+                    ];
+                }
+
+                $qLo = is_array($qData['lo'] ?? null)
+                    ? array_values($qData['lo'])
+                    : (empty($qData['lo']) ? [] : [(string)$qData['lo']]);
+
+                $questions[] = [
+                    'question' => trim((string) ($qData['question'] ?? '')),
+                    'points' => (float) ($qData['points'] ?? 0),
+                    'lo' => $qLo,
+                    'subquestions' => $subquestions,
                 ];
             }
+
+            $secLo = is_array($secData['lo'] ?? null)
+                ? array_values($secData['lo'])
+                : (empty($secData['lo']) ? [] : [(string)$secData['lo']]);
+
             $sections[] = [
-                'title' => trim((string) ($section['title'] ?? '')),
-                'lo' => trim((string) ($section['lo'] ?? '')),
-                'subsections' => $subs,
+                'title' => trim((string) ($secData['title'] ?? '')),
+                'percentage' => (float) ($secData['percentage'] ?? 0),
+                'lo' => $secLo,
+                'questions' => $questions,
             ];
         }
 
@@ -531,59 +525,152 @@ class PageController extends Controller
     private function addSlot(array $sections, string $action): array
     {
         if ($action === 'add_section') {
-            $sections[] = ExamQuestion::blankSection();
-        } elseif (preg_match('/^add_subsection_(\d+)$/', $action, $m) && isset($sections[(int) $m[1]])) {
-            $sections[(int) $m[1]]['subsections'][] = ExamQuestion::blankSub();
+            $newSec = ExamQuestion::blankSection();
+            if (count($sections) > 0) {
+                $newSec['percentage'] = 0;
+            }
+            $sections[] = $newSec;
+        } elseif (preg_match('/^add_question_(\d+)$/', $action, $m) && isset($sections[(int) $m[1]])) {
+            $sections[(int) $m[1]]['questions'][] = ExamQuestion::blankQuestion();
+        } elseif (preg_match('/^add_subquestion_(\d+)_(\d+)$/', $action, $m)
+            && isset($sections[(int) $m[1]]['questions'][(int) $m[2]])) {
+            $sections[(int) $m[1]]['questions'][(int) $m[2]]['subquestions'][] = ExamQuestion::blankSubquestion();
+        } elseif (preg_match('/^remove_section_(\d+)$/', $action, $m)) {
+            $index = (int) $m[1];
+            if (isset($sections[$index])) {
+                array_splice($sections, $index, 1);
+                if (count($sections) === 1 && $sections[0]['percentage'] == 0) {
+                    $sections[0]['percentage'] = 100;
+                }
+            }
+        } elseif (preg_match('/^remove_question_(\d+)_(\d+)$/', $action, $m)) {
+            $secIndex = (int) $m[1];
+            $qIndex = (int) $m[2];
+            if (isset($sections[$secIndex]['questions'][$qIndex])) {
+                array_splice($sections[$secIndex]['questions'], $qIndex, 1);
+            }
+        } elseif (preg_match('/^remove_subquestion_(\d+)_(\d+)_(\d+)$/', $action, $m)) {
+            $secIndex = (int) $m[1];
+            $qIndex = (int) $m[2];
+            $sqIndex = (int) $m[3];
+            if (isset($sections[$secIndex]['questions'][$qIndex]['subquestions'][$sqIndex])) {
+                array_splice($sections[$secIndex]['questions'][$qIndex]['subquestions'], $sqIndex, 1);
+            }
         }
 
-        return $sections;
+        return array_values($sections);
     }
 
-    /** Drop completely empty sections and sub-sections. */
     private function stripEmpty(array $sections): array
     {
         $result = [];
         foreach ($sections as $section) {
-            $subs = array_values(array_filter(
-                $section['subsections'],
-                fn ($s) => $s['title'] !== '' || $s['lo'] !== '' || $s['question'] !== ''
-            ));
-            if ($section['title'] === '' && $section['lo'] === '' && !$subs) {
+            $questions = [];
+            foreach ($section['questions'] as $q) {
+                $subqs = array_values(array_filter(
+                    $q['subquestions'] ?? [],
+                    fn ($sq) => $sq['text'] !== '' || !empty($sq['lo']) || ($sq['points'] ?? 0) > 0
+                ));
+
+                if ($q['question'] === '' && empty($q['lo']) && ($q['points'] ?? 0) == 0 && empty($subqs)) {
+                    continue;
+                }
+
+                $q['subquestions'] = $subqs;
+                $questions[] = $q;
+            }
+
+            if ($section['title'] === '' && empty($section['lo']) && ($section['percentage'] ?? 0) == 0 && empty($questions)) {
                 continue;
             }
-            $section['subsections'] = $subs;
+
+            $section['questions'] = $questions;
             $result[] = $section;
         }
 
         return $result;
     }
 
-    private function completenessErrors(string $title, array $sections): array
+    private function completenessErrors(array $sections): array
     {
         $errors = [];
-        if (trim($title) === '') {
-            $errors[] = 'Please enter an exam title.';
-        }
         if (!$sections) {
-            $errors[] = 'Add at least one section with a sub-section.';
+            $errors[] = 'Add at least one section with questions.';
+            return $errors;
         }
+
+        $totalPercentage = 0;
+        $totalPoints = 0;
+        $multipleSections = count($sections) > 1;
+
         foreach ($sections as $i => $section) {
             $n = $i + 1;
+            $secPercentage = (float) ($section['percentage'] ?? 0);
+            $totalPercentage += $secPercentage;
+
             if ($section['title'] === '') {
                 $errors[] = "Section {$n} needs a title.";
             }
-            if ($section['lo'] === '') {
-                $errors[] = "Section {$n} needs a learning outcome (LO).";
+
+            if ($multipleSections && $secPercentage <= 0) {
+                $errors[] = "Section {$n} percentage cannot be 0%. Please reassign the percentages.";
             }
-            if (!$section['subsections']) {
-                $errors[] = "Section {$n} needs at least one sub-section.";
+
+            if (empty($section['lo'])) {
+                $errors[] = "Section {$n} needs at least one Learning Outcome (LO) selected.";
             }
-            foreach ($section['subsections'] as $j => $sub) {
+
+            if (empty($section['questions'])) {
+                $errors[] = "Section {$n} needs at least one question.";
+            }
+
+            foreach ($section['questions'] as $j => $q) {
                 $m = $j + 1;
-                if ($sub['title'] === '' || $sub['question'] === '') {
-                    $errors[] = "Sub-section {$n}.{$m} needs a title and a question.";
+                $hasSubqs = !empty($q['subquestions']);
+
+                if ($q['question'] === '') {
+                    $errors[] = "Question {$n}.{$m} text cannot be empty.";
+                }
+
+                if ($hasSubqs) {
+                    // Points and LO can be on subquestions
+                    $subqPointsTotal = 0;
+                    foreach ($q['subquestions'] as $k => $sq) {
+                        $sqNum = chr(97 + $k); // a, b, c...
+                        $sqPoints = (float) ($sq['points'] ?? 0);
+                        $subqPointsTotal += $sqPoints;
+
+                        if ($sq['text'] === '') {
+                            $errors[] = "Subquestion {$n}.{$m}.{$sqNum} text cannot be empty.";
+                        }
+                        if (empty($sq['lo'])) {
+                            $errors[] = "Subquestion {$n}.{$m}.{$sqNum} needs at least one Learning Outcome (LO) selected.";
+                        }
+                        if ($sqPoints <= 0) {
+                            $errors[] = "Subquestion {$n}.{$m}.{$sqNum} points must be greater than 0.";
+                        }
+                    }
+                    $totalPoints += $subqPointsTotal;
+                } else {
+                    $qPoints = (float) ($q['points'] ?? 0);
+                    $totalPoints += $qPoints;
+
+                    if (empty($q['lo'])) {
+                        $errors[] = "Question {$n}.{$m} needs at least one Learning Outcome (LO) selected.";
+                    }
+                    if ($qPoints <= 0) {
+                        $errors[] = "Question {$n}.{$m} points must be greater than 0.";
+                    }
                 }
             }
+        }
+
+        if (round($totalPercentage, 2) != 100) {
+            $errors[] = "Total section percentages must add up to 100% (currently {$totalPercentage}%).";
+        }
+
+        if (round($totalPoints, 2) != 100) {
+            $errors[] = "Total points must add up to 100 (currently {$totalPoints}).";
         }
 
         return $errors;
