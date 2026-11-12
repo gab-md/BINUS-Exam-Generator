@@ -37,7 +37,38 @@ class AppServiceProvider extends ServiceProvider
                     ->filter(fn ($items) => $items->count() >= 2);
             }
 
-            $view->with(compact('notifications', 'multiPics'));
+            // Hitung periode tahun pelajaran berdasarkan server date time:
+            // Bulan 3 - 8 : Genap (Tahun Ajaran: [Year-1]/[Year])
+            // Bulan 9 - 2 : Ganjil (Jika bulan 9-12: [Year]/[Year+1], jika bulan 1-2: [Year-1]/[Year])
+            $serverNow = now();
+            $month = (int) $serverNow->format('n');
+            $year = (int) $serverNow->format('Y');
+
+            if ($month >= 3 && $month <= 8) {
+                $curSem = 'Genap';
+                $curAy = ($year - 1) . '/' . $year;
+                $curBaseYear = $year - 1;
+            } else {
+                $curSem = 'Ganjil';
+                $curAy = ($month >= 9) ? $year . '/' . ($year + 1) : ($year - 1) . '/' . $year;
+                $curBaseYear = ($month >= 9) ? $year : ($year - 1);
+            }
+            $currentPeriodValue = "Semester {$curSem} {$curAy}";
+
+            // Generate opsi periode (2 tahun ke belakang s/d 2 tahun ke depan)
+            $academicPeriods = [];
+            for ($offset = -2; $offset <= 2; $offset++) {
+                $y = $curBaseYear + $offset;
+                $ay = $y . '/' . ($y + 1);
+                $academicPeriods[] = "Semester Ganjil {$ay}";
+                $academicPeriods[] = "Semester Genap {$ay}";
+            }
+
+            // Simpan pilihan periode jika dikirim via query string / session
+            $selectedPeriod = request('academic_period', session('academic_period', $currentPeriodValue));
+            session(['academic_period' => $selectedPeriod]);
+
+            $view->with(compact('notifications', 'multiPics', 'academicPeriods', 'selectedPeriod', 'currentPeriodValue'));
         });
     }
 }

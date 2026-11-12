@@ -70,7 +70,7 @@ class ExamQuestion extends Model
     public static function blankSection(): array
     {
         return [
-            'title' => '',
+            'title' => 'Essay',
             'percentage' => 100,
             'lo' => [],
             'questions' => [self::blankQuestion()],

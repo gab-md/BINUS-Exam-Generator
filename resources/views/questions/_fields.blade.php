@@ -41,8 +41,14 @@
         </legend>
 
         <p>
-            <label for="s{{ $i }}_title"><strong>Section Title</strong></label><br>
-            <input type="text" id="s{{ $i }}_title" name="sections[{{ $i }}][title]" value="{{ $section['title'] ?? '' }}" size="50" maxlength="255" placeholder="e.g. Section A">
+            <label for="s{{ $i }}_title"><strong>Section Type</strong></label><br>
+            <select id="s{{ $i }}_title" name="sections[{{ $i }}][title]" required>
+                @php
+                    $curTitle = $section['title'] ?? '';
+                @endphp
+                <option value="Essay" @selected($curTitle === 'Essay' || $curTitle === '')>Essay</option>
+                <option value="Case Study" @selected($curTitle === 'Case Study' || strtolower($curTitle) === 'study case')>Case Study</option>
+            </select>
         </p>
 
         <p>
