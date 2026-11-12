@@ -1,15 +1,46 @@
 @extends('layouts.app')
 
-@section('title', 'Exam Recheck')
+@section('title', 'Exam Generate & Recheck')
 
 @section('content')
-<h2>Exam Recheck</h2>
-<p>Recheck the generated exams. Use Revise to fix anything, then Approve to send the exam to the Deputy.</p>
+<h2>Exam Generate & Recheck</h2>
+
+<h3>1. Submitted Exams (Waiting for Generation)</h3>
+
+@unless($hasDdps)
+    <p role="alert"><strong>Note:</strong> The Deputy has not uploaded the DDPS yet, so submitted exams cannot be generated until DDPS is uploaded.</p>
+@endunless
 
 <table border="1" cellpadding="4">
-    <thead><tr><th>Title</th><th>Course</th><th>PIC</th><th>Status</th><th>Deputy notes</th><th>Actions</th></tr></thead>
+    <thead>
+        <tr><th>Exam</th><th>Course</th><th>Lecturer</th><th>Actions</th></tr>
+    </thead>
     <tbody>
-        @forelse($questions as $question)
+        @forelse($submittedQuestions as $question)
+            <tr>
+                <td>{{ $question->title }}</td>
+                <td>{{ $question->courseLabel() }}</td>
+                <td>{{ $question->lecturer?->name }}</td>
+                <td>
+                    <a href="{{ route('questions.show', $question) }}">View</a>
+                </td>
+            </tr>
+        @empty
+            <tr><td colspan="4">No submitted exams waiting for generation.</td></tr>
+        @endforelse
+    </tbody>
+</table>
+
+<hr style="margin: 25px 0;">
+
+<h3>2. Recheck & Approval</h3>
+
+<table border="1" cellpadding="4">
+    <thead>
+        <tr><th>Exam</th><th>Course</th><th>Lecturer</th><th>Status</th><th>Deputy notes</th><th>Actions</th></tr>
+    </thead>
+    <tbody>
+        @forelse($recheckQuestions as $question)
             <tr>
                 <td>{{ $question->title }}</td>
                 <td>{{ $question->courseLabel() }}</td>
@@ -18,8 +49,6 @@
                 <td>{{ $question->status === 'revision_requested' ? $question->deputy_notes : '-' }}</td>
                 <td>
                     <a href="{{ route('questions.show', $question) }}">View</a>
-                    | <a href="{{ route('questions.edit', $question) }}">Revise</a>
-                    <form method="POST" action="{{ route('questions.approve', $question) }}">@csrf<button type="submit">Approve</button></form>
                 </td>
             </tr>
         @empty

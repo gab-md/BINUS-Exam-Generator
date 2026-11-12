@@ -4,9 +4,17 @@
 
 @section('content')
 <h2>Assign Lecturer PIC</h2>
-<p>Assign the PIC first: only lecturers that are a PIC can log in and fill in exam questions.
-    Each course has a Global class and a Regular class, each with its own PIC. You can only choose among the lecturers
-    that teach that course, and one lecturer can be PIC for several courses.</p>
+
+@if($multiPics->isNotEmpty())
+    <div role="alert" style="background-color: #fff3cd; border: 1px solid #ffeeba; color: #856404; padding: 12px; margin-bottom: 20px; border-radius: 4px;">
+        <strong>Notice for SCC:</strong> The following lecturers are assigned as PIC for 2 or more courses:
+        <ul style="margin: 5px 0 0 20px;">
+            @foreach($multiPics as $items)
+                <li>{{ $items->first()->lecturer?->name }}: {{ $items->map(fn ($a) => $a->label())->implode(', ') }}</li>
+            @endforeach
+        </ul>
+    </div>
+@endif
 
 <table border="1" cellpadding="4">
     <thead>
@@ -24,7 +32,7 @@
                         @if($course->lecturers->isEmpty())
                             No lecturer teaches this course.
                         @else
-                            <form method="POST" action="{{ route('pic-assignments.store') }}">
+                            <form method="POST" action="{{ route('pic-assignments.store') }}" onsubmit="return confirm('Are you sure you want to save this PIC assignment?')">
                                 @csrf
                                 <input type="hidden" name="course_id" value="{{ $course->id }}">
                                 <input type="hidden" name="class_type" value="{{ $type }}">
@@ -39,7 +47,7 @@
                     </td>
                     <td>
                         @if($current)
-                            <form method="POST" action="{{ route('pic-assignments.destroy', $current) }}">
+                            <form method="POST" action="{{ route('pic-assignments.destroy', $current) }}" onsubmit="return confirm('Are you sure you want to remove this PIC assignment?')">
                                 @csrf
                                 @method('DELETE')
                                 <button type="submit">Remove</button>

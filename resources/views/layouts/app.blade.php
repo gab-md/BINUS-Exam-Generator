@@ -9,18 +9,33 @@
     <h1>Exam Generator</h1>
 
     @auth
-        <p>Signed in as {{ auth()->user()->name }} ({{ auth()->user()->roleLabel() }})</p>
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;">
+            <p style="margin: 5px 0;">Signed in as <strong>{{ auth()->user()->name }}</strong> ({{ auth()->user()->roleLabel() }})</p>
+
+            {{-- Academic Period Dropdown --}}
+            <form method="GET" action="" style="margin: 5px 0;">
+                <label for="academic_period"><strong>Academic Period:</strong></label>
+                <select id="academic_period" name="academic_period" onchange="this.form.submit()" style="padding: 3px 6px;">
+                    @foreach($academicPeriods as $period)
+                        <option value="{{ $period }}" @selected($selectedPeriod === $period)>
+                            {{ $period }} @if($period === $currentPeriodValue) (Current) @endif
+                        </option>
+                    @endforeach
+                </select>
+                <noscript><button type="submit">Select</button></noscript>
+            </form>
+        </div>
 
         @unless(auth()->user()->must_change_password)
             <p>
                 <a href="{{ route('documents.index') }}">Documents</a>
                 @if(auth()->user()->role === 'scc')
-                    | <a href="{{ route('exam-generate') }}">Exam Generate</a>
-                    | <a href="{{ route('exam-recheck') }}">Exam Recheck</a>
+                    | <a href="{{ route('exam-recheck') }}">Exam Generate & Recheck</a>
                     | <a href="{{ route('pic-assignments.index') }}">Assign Lecturer PIC</a>
                 @endif
                 @if(auth()->user()->role === 'deputy')
                     | <a href="{{ route('exam-recheck') }}">Exam Recheck</a>
+                    | <a href="{{ route('lecturer-import.form') }}">Upload Lecturer Data</a>
                     | <a href="{{ route('copy-center.index') }}">Copy Center</a>
                 @endif
                 @if(auth()->user()->role === 'lecturer')
@@ -29,7 +44,7 @@
             </p>
         @endunless
 
-        <form method="POST" action="{{ route('logout') }}">
+        <form method="POST" action="{{ route('logout') }}" onsubmit="return confirm('Are you sure you want to log out?')">
             @csrf
             <button type="submit">Log out</button>
         </form>
@@ -70,19 +85,19 @@
         <hr>
     @endforeach
 
-    {{-- Banner for SCC: a lecturer is PIC for 2 or more courses --}}
-    @if($multiPics->isNotEmpty())
-        <div role="alert">
-            <strong>Notice for SCC:</strong> these lecturers are PIC for 2 or more courses:
-            <ul>
-                @foreach($multiPics as $items)
-                    <li>{{ $items->first()->lecturer?->name }}: {{ $items->map(fn ($a) => $a->label())->implode(', ') }}</li>
-                @endforeach
-            </ul>
-        </div>
-        <hr>
-    @endif
-
     @yield('content')
+    <script>
+        // Save scroll position before unload and restore on load
+        window.addEventListener('beforeunload', function() {
+            sessionStorage.setItem('scrollPosition_' + window.location.pathname, window.scrollY);
+        });
+
+        window.addEventListener('load', function() {
+            var savedPos = sessionStorage.getItem('scrollPosition_' + window.location.pathname);
+            if (savedPos !== null) {
+                window.scrollTo(0, parseInt(savedPos, 10));
+            }
+        });
+    </script>
 </body>
 </html>

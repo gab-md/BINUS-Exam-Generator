@@ -17,7 +17,7 @@ class PageController extends Controller
     public function home()
     {
         return match (auth()->user()->role) {
-            'scc' => redirect()->route('exam-generate'),
+            'scc' => redirect()->route('exam-recheck'),
             'deputy' => redirect()->route('exam-recheck'),
             default => redirect()->route('documents.index'),
         };
@@ -28,13 +28,16 @@ class PageController extends Controller
         $user = auth()->user();
         $query = ExamDocument::with(['course', 'uploader'])->latest();
 
-        if ($user->isLecturer()) {
-            // Lecturers see the DDPS and the CO of the courses they are PIC for.
-            $courseIds = $user->picAssignments()->pluck('course_id');
-            $query->where(function ($q) use ($courseIds) {
-                $q->where('type', 'DDPS')
-                    ->orWhere(fn ($q2) => $q2->where('type', 'CO')->whereIn('course_id', $courseIds));
-            });
+        if ($user->role === 'scc') {
+            // SCC only views DDPS
+            $query->where('type', 'DDPS');
+        } elseif ($user->isLecturer()) {
+            // Lecturers only view Course Outline (CO) of courses they are involved in
+            $courseIds = $user->taughtCourses()->pluck('courses.id')
+                ->merge($user->picAssignments()->pluck('course_id'))
+                ->unique();
+
+            $query->where('type', 'CO')->whereIn('course_id', $courseIds);
         }
 
         $documents = $query->get();
@@ -52,7 +55,6 @@ class PageController extends Controller
         $validated = $request->validate([
             'type' => ['required', Rule::in($allowed)],
             'course_id' => ['required_if:type,CO', 'nullable', 'integer', 'exists:courses,id'],
-            'title' => ['nullable', 'string', 'max:255'],
             'file' => ['required', 'file', 'max:10240', 'mimes:pdf,doc,docx,xls,xlsx,ppt,pptx,csv,txt'],
         ]);
 
@@ -62,7 +64,7 @@ class PageController extends Controller
         ExamDocument::create([
             'type' => $validated['type'],
             'course_id' => $validated['type'] === 'CO' ? $validated['course_id'] : null,
-            'title' => $validated['title'] ?? null,
+            'title' => null,
             'file_path' => $file->store('documents'),
             'original_name' => $file->getClientOriginalName(),
             'uploaded_by' => auth()->id(),
@@ -77,14 +79,33 @@ class PageController extends Controller
         return redirect()->route('documents.index')->with('success', 'Document uploaded.');
     }
 
+    public function viewDocument(ExamDocument $document)
+    {
+        $user = auth()->user();
+        if ($user->role === 'scc') {
+            abort_unless($document->type === 'DDPS', 403, 'SCC can only view DDPS documents.');
+        } elseif ($user->isLecturer()) {
+            $allowed = $document->type === 'CO'
+                && ($user->picAssignments()->where('course_id', $document->course_id)->exists()
+                    || $user->taughtCourses()->where('courses.id', $document->course_id)->exists());
+            abort_unless($allowed, 403, 'Lecturers can only view CO documents for their courses.');
+        }
+
+        abort_unless(Storage::exists($document->file_path), 404, 'The file is missing from storage.');
+
+        return Storage::response($document->file_path, $document->original_name);
+    }
+
     public function downloadDocument(ExamDocument $document)
     {
         $user = auth()->user();
-        if ($user->isLecturer()) {
-            $allowed = $document->type === 'DDPS'
-                || ($document->type === 'CO'
-                    && $user->picAssignments()->where('course_id', $document->course_id)->exists());
-            abort_unless($allowed, 403, 'You cannot open this document.');
+        if ($user->role === 'scc') {
+            abort_unless($document->type === 'DDPS', 403, 'SCC can only view DDPS documents.');
+        } elseif ($user->isLecturer()) {
+            $allowed = $document->type === 'CO'
+                && ($user->picAssignments()->where('course_id', $document->course_id)->exists()
+                    || $user->taughtCourses()->where('courses.id', $document->course_id)->exists());
+            abort_unless($allowed, 403, 'Lecturers can only view CO documents for their courses.');
         }
 
         abort_unless(Storage::exists($document->file_path), 404, 'The file is missing from storage.');
@@ -106,9 +127,11 @@ class PageController extends Controller
             'scc' => [
                 'CO' => ExamDocument::TYPES['CO'],
                 'EXAM_SCHEDULE' => ExamDocument::TYPES['EXAM_SCHEDULE'],
+            ],
+            'deputy' => [
+                'DDPS' => ExamDocument::TYPES['DDPS'],
                 'MEETING_LIST' => ExamDocument::TYPES['MEETING_LIST'],
             ],
-            'deputy' => ['DDPS' => ExamDocument::TYPES['DDPS']],
             default => [],
         };
     }
@@ -357,11 +380,7 @@ class PageController extends Controller
 
     public function examGenerate()
     {
-        $questions = ExamQuestion::with(['course', 'lecturer'])
-            ->where('status', 'submitted')->latest()->get();
-        $hasDdps = ExamDocument::where('type', 'DDPS')->exists();
-
-        return view('exams.generate', compact('questions', 'hasDdps'));
+        return redirect()->route('exam-recheck');
     }
 
     public function generateQuestion(ExamQuestion $question)
@@ -380,10 +399,13 @@ class PageController extends Controller
     public function examRecheck()
     {
         if (auth()->user()->role === 'scc') {
-            $questions = ExamQuestion::with(['course', 'lecturer'])
+            $submittedQuestions = ExamQuestion::with(['course', 'lecturer'])
+                ->where('status', 'submitted')->latest()->get();
+            $recheckQuestions = ExamQuestion::with(['course', 'lecturer'])
                 ->whereIn('status', ['generated', 'revision_requested'])->latest()->get();
+            $hasDdps = ExamDocument::where('type', 'DDPS')->exists();
 
-            return view('exams.recheck-scc', compact('questions'));
+            return view('exams.recheck-scc', compact('submittedQuestions', 'recheckQuestions', 'hasDdps'));
         }
 
         $questions = ExamQuestion::with(['course', 'lecturer', 'copyCenterJob'])
@@ -403,12 +425,17 @@ class PageController extends Controller
 
     public function requestRevision(Request $request, ExamQuestion $question)
     {
-        abort_unless($question->status === 'approved', 422, 'Only approved exams can be sent back to SCC.');
+        abort_unless(in_array($question->status, ['approved', 'finalized'], true), 422, 'Only approved or finalized exams can be sent back to SCC.');
         $validated = $request->validate(['deputy_notes' => ['required', 'string', 'max:5000']], [
             'deputy_notes.required' => 'Please write what SCC needs to revise.',
         ]);
 
         $question->update(['status' => 'revision_requested', 'deputy_notes' => $validated['deputy_notes']]);
+
+        // If it was already in copy center, update copy center job status or keep it noted
+        if ($question->copyCenterJob) {
+            $question->copyCenterJob->update(['notes' => 'Revision requested by Deputy: ' . $validated['deputy_notes']]);
+        }
 
         return redirect()->route('exam-recheck')->with('success', 'Sent back to SCC for revision.');
     }

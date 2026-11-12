@@ -28,6 +28,7 @@ Route::middleware(['auth', 'password.changed'])->group(function () {
 
     // Documents (view/download for everyone; upload form is on the same page)
     Route::get('/documents', [PageController::class, 'documents'])->name('documents.index');
+    Route::get('/documents/{document}/view', [PageController::class, 'viewDocument'])->name('documents.view');
     Route::get('/documents/{document}/download', [PageController::class, 'downloadDocument'])->name('documents.download');
     Route::post('/documents', [PageController::class, 'uploadDocument'])->middleware('role:scc,deputy')->name('documents.store');
 
@@ -49,10 +50,6 @@ Route::middleware(['auth', 'password.changed'])->group(function () {
         Route::get('/questions/{question}/edit', [PageController::class, 'editQuestion'])->whereNumber('question')->name('questions.edit');
         Route::put('/questions/{question}', [PageController::class, 'updateQuestion'])->whereNumber('question')->name('questions.update');
         Route::get('/exam-recheck', [PageController::class, 'examRecheck'])->name('exam-recheck');
-
-        // Excel import
-        Route::get('/import', [ExamImportController::class, 'form']);
-        Route::post('/import', [ExamImportController::class, 'import']);
     });
 
     // SCC
@@ -65,8 +62,10 @@ Route::middleware(['auth', 'password.changed'])->group(function () {
         Route::delete('/pic-assignments/{assignment}', [PageController::class, 'deletePicAssignment'])->name('pic-assignments.destroy');
     });
 
-    // Deputy (the Copy Center is deputy only; the Deputy never "approves", only finalizes)
+    // Deputy (Copy Center & Lecturer Excel Import)
     Route::middleware('role:deputy')->group(function () {
+        Route::get('/import-dosen', [ExamImportController::class, 'form'])->name('lecturer-import.form');
+        Route::post('/import-dosen', [ExamImportController::class, 'import'])->name('lecturer-import.submit');
         Route::post('/questions/{question}/request-revision', [PageController::class, 'requestRevision'])->whereNumber('question')->name('questions.request-revision');
         Route::post('/questions/{question}/finalize', [PageController::class, 'finalizeQuestion'])->whereNumber('question')->name('questions.finalize');
         Route::get('/copy-center', [PageController::class, 'copyCenter'])->name('copy-center.index');

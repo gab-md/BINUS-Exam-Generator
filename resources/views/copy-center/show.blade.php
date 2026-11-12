@@ -9,12 +9,8 @@
 @include('questions._exam')
 <hr>
 
-@if($canEdit)
-    <p><a href="{{ route('questions.edit', $question) }}">Update exam content</a> (possible while the status is Ready)</p>
-@endif
-
-<h3>Update Copy Center status</h3>
-<form method="POST" action="{{ route('copy-center.update', $job) }}">
+<h3>Update Copy Center Status</h3>
+<form method="POST" action="{{ route('copy-center.update', $job) }}" onsubmit="return confirm('Are you sure you want to update this Copy Center status?')">
     @csrf
     <p><label for="status">Status</label><br>
         <select id="status" name="status">
