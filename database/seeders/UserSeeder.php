@@ -19,6 +19,7 @@ class UserSeeder extends Seeder
             ['name' => 'Deputy', 'email' => 'deputy@gmail.com', 'role' => 'deputy'],
             ['name' => 'Lecturer 1', 'email' => 'dosen1@gmail.com', 'role' => 'lecturer'],
             ['name' => 'Lecturer 2', 'email' => 'dosen2@gmail.com', 'role' => 'lecturer'],
+            ['name' => 'Lecturer 3', 'email' => 'dosen3@gmail.com', 'role' => 'lecturer'],
         ];
 
         $users = [];

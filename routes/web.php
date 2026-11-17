@@ -3,6 +3,7 @@
 use App\Http\Controllers\ExamImportController;
 use App\Http\Controllers\LoginController;
 use App\Http\Controllers\PageController;
+use App\Http\Controllers\QuestionImageController;
 use Illuminate\Support\Facades\Route;
 
 // ---------- Guests ----------
@@ -36,11 +37,16 @@ Route::middleware(['auth', 'password.changed'])->group(function () {
     Route::post('/notifications/{notification}/dismiss', [PageController::class, 'dismissNotification'])->name('notifications.dismiss');
 
     // Lecturer: fill in exam questions
-    Route::middleware('role:lecturer')->group(function () {
+    Route::middleware('role:lecturer,lecturer_pic')->group(function () {
         Route::get('/questions', [PageController::class, 'questions'])->name('questions.index');
         Route::get('/questions/create', [PageController::class, 'createQuestion'])->name('questions.create');
         Route::post('/questions', [PageController::class, 'storeQuestion'])->name('questions.store');
     });
+
+    // Lecturer: Upload images in text editor
+    Route::post('/questions/images', [QuestionImageController::class, 'store'])
+        ->middleware('role:lecturer,lecturer_pic')
+        ->name('questions.images.store');
 
     // View one exam (lecturer: own exams; SCC/Deputy: everything submitted)
     Route::get('/questions/{question}', [PageController::class, 'showQuestion'])->whereNumber('question')->name('questions.show');
@@ -58,12 +64,16 @@ Route::middleware(['auth', 'password.changed'])->group(function () {
         Route::post('/questions/{question}/generate', [PageController::class, 'generateQuestion'])->whereNumber('question')->name('questions.generate');
         Route::post('/questions/{question}/approve', [PageController::class, 'approveQuestion'])->whereNumber('question')->name('questions.approve');
         Route::get('/pic-assignments', [PageController::class, 'picAssignments'])->name('pic-assignments.index');
+        Route::post('/pic-assignments/sync', [PageController::class, 'syncDdpsVariants'])->name('pic-assignments.sync');
         Route::post('/pic-assignments', [PageController::class, 'savePicAssignment'])->name('pic-assignments.store');
         Route::delete('/pic-assignments/{assignment}', [PageController::class, 'deletePicAssignment'])->name('pic-assignments.destroy');
     });
 
-    // Deputy (Copy Center & Lecturer Excel Import)
+    // Deputy (Copy Center, Lecturer Excel Import, & Course Variants/PIC Overview)
     Route::middleware('role:deputy')->group(function () {
+        Route::get('/deputy/variants', [PageController::class, 'deputyVariants'])->name('deputy.variants');
+        Route::post('/deputy/variants', [PageController::class, 'deputyAddVariant'])->name('deputy.variants.store');
+        Route::delete('/deputy/variants/{assignment}', [PageController::class, 'deputyDeleteVariant'])->name('deputy.variants.destroy');
         Route::get('/import-dosen', [ExamImportController::class, 'form'])->name('lecturer-import.form');
         Route::post('/import-dosen', [ExamImportController::class, 'import'])->name('lecturer-import.submit');
         Route::post('/questions/{question}/request-revision', [PageController::class, 'requestRevision'])->whereNumber('question')->name('questions.request-revision');

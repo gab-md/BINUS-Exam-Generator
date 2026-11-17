@@ -8,7 +8,18 @@
 <h3>Your PIC assignments</h3>
 <ul>
     @foreach($assignments as $assignment)
-        <li>{{ $assignment->label() }} - <a href="{{ route('questions.create', ['assignment' => $assignment->id]) }}">Fill in exam questions</a></li>
+        @php($key = $assignment->course_id . '-' . $assignment->class_type)
+        @if(in_array($key, $finalizedCourseKeys, true))
+            <li>
+                {{ $assignment->label() }} - 
+                <span style="color: #2b6cb0; font-weight: bold;">Finalized by Deputy</span> (Exam questions locked)
+            </li>
+        @else
+            <li>
+                {{ $assignment->label() }} - 
+                <a href="{{ route('questions.create', ['assignment' => $assignment->id]) }}">Fill in exam questions</a>
+            </li>
+        @endif
     @endforeach
 </ul>
 

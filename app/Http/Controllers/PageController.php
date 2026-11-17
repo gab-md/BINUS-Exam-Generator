@@ -8,6 +8,7 @@ use App\Models\CoursePicAssignment;
 use App\Models\ExamDocument;
 use App\Models\ExamQuestion;
 use App\Models\LecturerNotification;
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
@@ -32,12 +33,8 @@ class PageController extends Controller
             // SCC only views DDPS
             $query->where('type', 'DDPS');
         } elseif ($user->isLecturer()) {
-            // Lecturers only view Course Outline (CO) of courses they are involved in
-            $courseIds = $user->taughtCourses()->pluck('courses.id')
-                ->merge($user->picAssignments()->pluck('course_id'))
-                ->unique();
-
-            $query->where('type', 'CO')->whereIn('course_id', $courseIds);
+            // Lecturers view Course Outline (CO)
+            $query->where('type', 'CO');
         }
 
         $documents = $query->get();
@@ -54,7 +51,7 @@ class PageController extends Controller
 
         $validated = $request->validate([
             'type' => ['required', Rule::in($allowed)],
-            'course_id' => ['required_if:type,CO', 'nullable', 'integer', 'exists:courses,id'],
+            'course_id' => ['nullable', 'integer', 'exists:courses,id'],
             'file' => ['required', 'file', 'max:10240', 'mimes:pdf,doc,docx,xls,xlsx,ppt,pptx,csv,txt'],
         ]);
 
@@ -63,7 +60,7 @@ class PageController extends Controller
 
         ExamDocument::create([
             'type' => $validated['type'],
-            'course_id' => $validated['type'] === 'CO' ? $validated['course_id'] : null,
+            'course_id' => $validated['type'] === 'CO' ? ($validated['course_id'] ?? null) : null,
             'title' => null,
             'file_path' => $file->store('documents'),
             'original_name' => $file->getClientOriginalName(),
@@ -85,15 +82,130 @@ class PageController extends Controller
         if ($user->role === 'scc') {
             abort_unless($document->type === 'DDPS', 403, 'SCC can only view DDPS documents.');
         } elseif ($user->isLecturer()) {
-            $allowed = $document->type === 'CO'
-                && ($user->picAssignments()->where('course_id', $document->course_id)->exists()
-                    || $user->taughtCourses()->where('courses.id', $document->course_id)->exists());
-            abort_unless($allowed, 403, 'Lecturers can only view CO documents for their courses.');
+            abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO documents.');
         }
 
         abort_unless(Storage::exists($document->file_path), 404, 'The file is missing from storage.');
 
+        // If it's a DDPS document, render a clean interactive summary view
+        // instead of raw download/binary dump if it's spreadsheet or CSV
+        if ($document->type === 'DDPS') {
+            $ext = strtolower(pathinfo($document->original_name, PATHINFO_EXTENSION));
+            if (in_array($ext, ['csv', 'xlsx', 'xls', 'txt'], true)) {
+                $parsedData = $this->parseDdpsFile(Storage::path($document->file_path), $ext);
+                return response()->view('documents.ddps-view', [
+                    'document' => $document,
+                    'schedule' => $parsedData['schedule'] ?? [],
+                    'meta'     => $parsedData['meta'] ?? [],
+                ]);
+            }
+        }
+
         return Storage::response($document->file_path, $document->original_name);
+    }
+
+    private function parseDdpsFile(string $fullPath, string $ext): array
+    {
+        $schedule = [];
+        $meta = [];
+
+        try {
+            if ($ext === 'xlsx' || $ext === 'xls') {
+                if (class_exists(\PhpOffice\PhpSpreadsheet\IOFactory::class)) {
+                    $reader = \PhpOffice\PhpSpreadsheet\IOFactory::createReaderForFile($fullPath);
+                    $spreadsheet = $reader->load($fullPath);
+                    
+                    // The sheet should always be called "DDPS"
+                    $sheet = $spreadsheet->getSheetByName('DDPS');
+                    if (!$sheet) {
+                        // Fallback case-insensitive check
+                        foreach ($spreadsheet->getSheetNames() as $sName) {
+                            if (strtoupper(trim($sName)) === 'DDPS') {
+                                $sheet = $spreadsheet->getSheetByName($sName);
+                                break;
+                            }
+                        }
+                    }
+
+                    if ($sheet) {
+                        $highestRow = $sheet->getHighestDataRow();
+
+                        for ($r = 1; $r <= $highestRow; $r++) {
+                            $noVal = trim((string)$sheet->getCell("A$r")->getValue());
+                            
+                            // Check if this row is an exam item row (No is numeric, e.g. 1, 2, 3...)
+                            if (is_numeric($noVal)) {
+                                $courseCode = trim((string)$sheet->getCell("E$r")->getValue());
+                                $courseName = trim((string)$sheet->getCell("F$r")->getValue());
+                                
+                                if ($courseCode !== '' || $courseName !== '') {
+                                    $coordCode = trim((string)$sheet->getCell("H$r")->getValue());
+                                    $coordName = trim((string)$sheet->getCell("I$r")->getValue());
+                                    $coordinator = trim($coordCode . ($coordCode && $coordName ? ' - ' : '') . $coordName);
+
+                                    $classVariant = trim((string)$sheet->getCell("G$r")->getValue());
+                                    if ($classVariant === '') {
+                                        $classVariant = 'Regular';
+                                    }
+
+                                    $schedule[] = [
+                                        'no'            => (int) $noVal,
+                                        'exam_date'     => trim((string)$sheet->getCell("B$r")->getValue()) ?: '-',
+                                        'time_shift'    => trim((string)$sheet->getCell("C$r")->getValue()) ?: '-',
+                                        'duration'      => trim((string)$sheet->getCell("D$r")->getValue()) ?: '-',
+                                        'course_code'   => $courseCode ?: '-',
+                                        'course_name'   => $courseName ?: '-',
+                                        'class_variant' => $classVariant,
+                                        'coordinator'   => $coordinator ?: '-',
+                                        'room_type'     => trim((string)$sheet->getCell("J$r")->getValue()) ?: '-',
+                                    ];
+                                }
+                            }
+                        }
+                    }
+                }
+            } elseif ($ext === 'csv' || $ext === 'txt') {
+                $lines = file($fullPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+                $isDdpsSection = false;
+
+                foreach ($lines as $line) {
+                    $row = str_getcsv($line);
+                    if (empty($row)) continue;
+
+                    $firstCol = trim($row[0] ?? '');
+                    if (str_contains($firstCol, 'DAFTAR DOSEN PEMBUAT SOAL (DDPS)')) {
+                        $isDdpsSection = true;
+                        continue;
+                    }
+
+                    // In CSV/txt, detect when DDPS schedule starts with numeric "No"
+                    if (($isDdpsSection || count($row) >= 9) && is_numeric($firstCol)) {
+                        $courseCode = trim($row[4] ?? '-');
+                        $courseName = trim($row[5] ?? '-');
+                        $coordCode = trim($row[7] ?? '');
+                        $coordName = trim($row[8] ?? '');
+                        $coordinator = trim($coordCode . ($coordCode && $coordName ? ' - ' : '') . $coordName);
+                        $classVariant = trim($row[6] ?? '');
+
+                        $schedule[] = [
+                            'no'            => (int) $firstCol,
+                            'exam_date'     => trim($row[1] ?? '-'),
+                            'time_shift'    => trim($row[2] ?? '-'),
+                            'duration'      => trim($row[3] ?? '-'),
+                            'course_code'   => $courseCode,
+                            'course_name'   => $courseName,
+                            'class_variant' => $classVariant !== '' ? $classVariant : 'Regular',
+                            'coordinator'   => $coordinator ?: '-',
+                            'room_type'     => trim($row[9] ?? '-'),
+                        ];
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            // Fallback gracefully
+        }
+
+        return ['schedule' => $schedule, 'meta' => $meta];
     }
 
     public function downloadDocument(ExamDocument $document)
@@ -102,10 +214,7 @@ class PageController extends Controller
         if ($user->role === 'scc') {
             abort_unless($document->type === 'DDPS', 403, 'SCC can only view DDPS documents.');
         } elseif ($user->isLecturer()) {
-            $allowed = $document->type === 'CO'
-                && ($user->picAssignments()->where('course_id', $document->course_id)->exists()
-                    || $user->taughtCourses()->where('courses.id', $document->course_id)->exists());
-            abort_unless($allowed, 403, 'Lecturers can only view CO documents for their courses.');
+            abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO documents.');
         }
 
         abort_unless(Storage::exists($document->file_path), 404, 'The file is missing from storage.');
@@ -144,41 +253,227 @@ class PageController extends Controller
         }
     }
 
+    public const MAX_PIC_PER_LECTURER = 3;
+
+    public function syncDdpsVariants()
+    {
+        $ddpsDoc = ExamDocument::where('type', 'DDPS')->latest('id')->first();
+        if (!$ddpsDoc || !Storage::exists($ddpsDoc->file_path)) {
+            return redirect()->route('pic-assignments.index')->with('status', 'No DDPS document found to sync.');
+        }
+
+        $courses = Course::with('lecturers')->orderBy('name')->get();
+        $ext = strtolower(pathinfo($ddpsDoc->original_name, PATHINFO_EXTENSION));
+        $parsed = $this->parseDdpsFile(Storage::path($ddpsDoc->file_path), $ext);
+        $ddpsSchedule = $parsed['schedule'] ?? [];
+
+        if (empty($ddpsSchedule)) {
+            return redirect()->route('pic-assignments.index')->with('status', 'No exam items found in DDPS.');
+        }
+
+        $courseMap = $courses->keyBy(fn($c) => strtolower(trim($c->name)));
+        // Distribute DDPS variants cleanly among the 3 decoy lecturers
+        $decoys = User::whereIn('email', ['dosen1@gmail.com', 'dosen2@gmail.com', 'dosen3@gmail.com'])->get();
+        if ($decoys->isEmpty()) {
+            $decoyAccounts = [
+                ['name' => 'Lecturer 1', 'email' => 'dosen1@gmail.com', 'role' => 'lecturer'],
+                ['name' => 'Lecturer 2', 'email' => 'dosen2@gmail.com', 'role' => 'lecturer'],
+                ['name' => 'Lecturer 3', 'email' => 'dosen3@gmail.com', 'role' => 'lecturer'],
+            ];
+            foreach ($decoyAccounts as $acc) {
+                User::firstOrCreate(
+                    ['email' => $acc['email']],
+                    ['name' => $acc['name'], 'role' => $acc['role'], 'password' => 'Exam@12345', 'must_change_password' => false]
+                );
+            }
+            $decoys = User::whereIn('email', ['dosen1@gmail.com', 'dosen2@gmail.com', 'dosen3@gmail.com'])->get();
+        }
+
+        $allLecturers = $decoys;
+        $decoyCount = $decoys->count();
+        $decoyIndex = 0;
+
+        $ddpsByCourse = [];
+        foreach ($ddpsSchedule as $item) {
+            $cName = strtolower(trim($item['course_name'] ?? ''));
+            $matched = $courseMap->get($cName);
+            if (!$matched) {
+                $matched = $courses->first(fn($c) => str_contains(strtolower($c->name), $cName));
+            }
+            if ($matched) {
+                $ddpsByCourse[$matched->id][] = $item;
+            }
+        }
+
+        $syncedCount = 0;
+        foreach ($ddpsByCourse as $courseId => $items) {
+            $hasMultiple = count($items) > 1;
+            $regularCounter = 0;
+            $globalCounter = 0;
+
+            foreach ($items as $item) {
+                $isGlobal = str_contains(strtolower($item['class_variant'] ?? ''), 'global');
+
+                if ($isGlobal) {
+                    $globalCounter++;
+                    $classType = $globalCounter === 1 ? 'global' : 'global_variant_' . $globalCounter;
+                } else {
+                    $regularCounter++;
+                    $classType = $hasMultiple ? 'variant_' . $regularCounter : 'regular';
+                }
+
+                $exists = CoursePicAssignment::where('course_id', $courseId)
+                    ->where('class_type', $classType)
+                    ->exists();
+
+                if (!$exists) {
+                    // Assign evenly across the 3 decoy lecturers
+                    $lecId = $decoys[$decoyIndex % $decoyCount]->id;
+                    $decoyIndex++;
+
+                    if ($lecId) {
+                        \Illuminate\Support\Facades\DB::table('course_lecturer')->upsert([
+                            'course_id' => $courseId,
+                            'user_id' => $lecId,
+                            'created_at' => now(),
+                            'updated_at' => now(),
+                        ], ['course_id', 'user_id'], ['updated_at']);
+
+                        CoursePicAssignment::create([
+                            'course_id'   => $courseId,
+                            'class_type'  => $classType,
+                            'lecturer_id' => $lecId,
+                            'assigned_by' => auth()->id(),
+                        ]);
+                        $syncedCount++;
+                    }
+                }
+            }
+        }
+
+        return redirect()->route('pic-assignments.index')->with('success', "Synced $syncedCount variant assignment(s) from DDPS.");
+    }
+
     public function picAssignments()
     {
         $courses = Course::with('lecturers')->orderBy('name')->get();
-        $assignments = CoursePicAssignment::with('lecturer')->get()
-            ->keyBy(fn ($a) => $a->course_id . '-' . $a->class_type);
+
+        // Check if there is a DDPS document uploaded
+        $ddpsDoc = ExamDocument::where('type', 'DDPS')->latest('id')->first();
+        $ddpsSchedule = [];
+        if ($ddpsDoc && Storage::exists($ddpsDoc->file_path)) {
+            $ext = strtolower(pathinfo($ddpsDoc->original_name, PATHINFO_EXTENSION));
+            $parsed = $this->parseDdpsFile(Storage::path($ddpsDoc->file_path), $ext);
+            $ddpsSchedule = $parsed['schedule'] ?? [];
+        }
+
+        // Clean up legacy var_1, var_7, etc. from earlier runs if any
+        CoursePicAssignment::where('class_type', 'like', 'var_%')->delete();
+
+        // If no assignments exist at all, auto-populate initially from DDPS
+        if (CoursePicAssignment::count() === 0 && !empty($ddpsSchedule)) {
+            $this->syncDdpsVariants();
+        }
+
+        $assignments = CoursePicAssignment::with(['lecturer', 'course'])->get();
         $classTypes = CoursePicAssignment::CLASS_TYPES;
 
-        return view('pic-assignments.index', compact('courses', 'assignments', 'classTypes'));
+        $assignmentsByCourse = $assignments->groupBy('course_id');
+
+        $multiPics = $assignments
+            ->groupBy('lecturer_id')
+            ->filter(fn($group) => $group->pluck('course_id')->unique()->count() >= self::MAX_PIC_PER_LECTURER);
+
+        $lecturerLoad = $assignments
+            ->groupBy('lecturer_id')
+            ->map(fn($group) => $group->pluck('course_id')->unique()->count());
+
+        // Seed/ensure our 3 standard decoy lecturer accounts exist
+        $decoyAccounts = [
+            ['name' => 'Lecturer 1', 'email' => 'dosen1@gmail.com', 'role' => 'lecturer'],
+            ['name' => 'Lecturer 2', 'email' => 'dosen2@gmail.com', 'role' => 'lecturer'],
+            ['name' => 'Lecturer 3', 'email' => 'dosen3@gmail.com', 'role' => 'lecturer'],
+        ];
+        foreach ($decoyAccounts as $acc) {
+            User::firstOrCreate(
+                ['email' => $acc['email']],
+                [
+                    'name' => $acc['name'],
+                    'role' => $acc['role'],
+                    'password' => 'Exam@12345',
+                    'must_change_password' => false,
+                ]
+            );
+        }
+
+        // Clean up any dynamically auto-generated @binus.ac.id accounts
+        User::where('email', 'like', '%@binus.ac.id')->delete();
+
+        // Target only the 3 decoy lecturer accounts
+        $allLecturers = User::whereIn('email', ['dosen1@gmail.com', 'dosen2@gmail.com', 'dosen3@gmail.com'])
+            ->orderBy('email')
+            ->get();
+        return view('pic-assignments.index', compact('courses', 'assignments', 'assignmentsByCourse', 'classTypes', 'multiPics', 'lecturerLoad', 'ddpsDoc', 'ddpsSchedule', 'allLecturers'));
     }
 
     public function savePicAssignment(Request $request)
     {
         $validated = $request->validate([
             'course_id' => ['required', 'integer', 'exists:courses,id'],
-            'class_type' => ['required', Rule::in(array_keys(CoursePicAssignment::CLASS_TYPES))],
-            // The lecturer must teach this course.
+            'class_type' => ['nullable', 'string', 'max:50'],
+            'custom_variant' => ['nullable', 'string', 'max:50'],
             'lecturer_id' => [
-                'required', 'integer',
-                Rule::exists('course_lecturer', 'user_id')->where('course_id', $request->input('course_id')),
+                'required', 'integer', 'exists:users,id',
             ],
-        ], [
-            'lecturer_id.exists' => 'That lecturer does not teach this course, so they cannot be its PIC.',
         ]);
 
+        $lecturerId = (int) $validated['lecturer_id'];
+        $courseId = (int) $validated['course_id'];
+
+        // Automatically ensure lecturer is associated with the course
+        \Illuminate\Support\Facades\DB::table('course_lecturer')->upsert([
+            'course_id' => $courseId,
+            'user_id' => $lecturerId,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ], ['course_id', 'user_id'], ['updated_at']);
+        
+        // Determine variant key (either chosen preset or custom string normalized)
+        $rawVariant = !empty($validated['custom_variant'])
+            ? trim($validated['custom_variant'])
+            : ($validated['class_type'] ?? 'regular');
+
+        $classType = strtolower(str_replace([' ', '-'], '_', $rawVariant));
+
+        // Check workload limit: check how many distinct courses this lecturer is assigned to
+        $existingAssignedCourses = CoursePicAssignment::where('lecturer_id', $lecturerId)
+            ->where(function ($q) use ($courseId, $classType) {
+                $q->where('course_id', '!=', $courseId)
+                  ->orWhere('class_type', '!=', $classType);
+            })
+            ->pluck('course_id')
+            ->unique();
+
+        $wouldExceedLimit = !$existingAssignedCourses->contains($courseId)
+            && $existingAssignedCourses->count() >= self::MAX_PIC_PER_LECTURER;
+
         CoursePicAssignment::updateOrCreate(
-            ['course_id' => $validated['course_id'], 'class_type' => $validated['class_type']],
-            ['lecturer_id' => $validated['lecturer_id'], 'assigned_by' => auth()->id()]
+            ['course_id' => $courseId, 'class_type' => $classType],
+            ['lecturer_id' => $lecturerId, 'assigned_by' => auth()->id()]
         );
 
-        ExamQuestion::where('course_id', $validated['course_id'])
-            ->where('class_type', $validated['class_type'])
+        ExamQuestion::where('course_id', $courseId)
+            ->where('class_type', $classType)
             ->whereIn('status', ['draft', 'submitted'])
-            ->update(['lecturer_id' => $validated['lecturer_id']]);
+            ->update(['lecturer_id' => $lecturerId]);
 
-        return redirect()->route('pic-assignments.index')->with('success', 'Lecturer PIC assigned.');
+        $variantLabel = CoursePicAssignment::CLASS_TYPES[$classType] ?? ucwords(str_replace('_', ' ', $classType));
+        $message = "Lecturer PIC assigned for variant: {$variantLabel}.";
+        if ($wouldExceedLimit) {
+            $message .= ' Notice: This lecturer has ' . self::MAX_PIC_PER_LECTURER . ' or more courses assigned.';
+        }
+
+        return redirect()->route('pic-assignments.index')->with('success', $message);
     }
 
     public function deletePicAssignment(CoursePicAssignment $assignment)
@@ -188,13 +483,94 @@ class PageController extends Controller
         return redirect()->route('pic-assignments.index')->with('success', 'PIC assignment removed.');
     }
 
+    public function deputyVariants()
+    {
+        $courses = Course::with('lecturers')->orderBy('name')->get();
+        $assignments = CoursePicAssignment::with(['lecturer', 'course'])->get();
+        $assignmentsByCourse = $assignments->groupBy('course_id');
+
+        $multiPics = $assignments
+            ->groupBy('lecturer_id')
+            ->filter(fn($group) => $group->pluck('course_id')->unique()->count() >= self::MAX_PIC_PER_LECTURER);
+
+        $lecturerLoad = $assignments
+            ->groupBy('lecturer_id')
+            ->map(fn($group) => $group->pluck('course_id')->unique()->count());
+
+        return view('deputy.variants', compact('courses', 'assignments', 'assignmentsByCourse', 'multiPics', 'lecturerLoad'));
+    }
+
+    public function deputyAddVariant(Request $request)
+    {
+        $validated = $request->validate([
+            'course_id' => ['required', 'integer', 'exists:courses,id'],
+            'target_type' => ['required', Rule::in(['regular', 'global'])],
+        ]);
+
+        $courseId = (int) $validated['course_id'];
+        $targetType = $validated['target_type'];
+
+        // If target is global: global usually doesn't have multiple variants, so use 'global'
+        if ($targetType === 'global') {
+            $classType = 'global';
+        } else {
+            // Calculate next regular variant number for this course (variant_1, variant_2, etc.)
+            $existingVariantNums = CoursePicAssignment::where('course_id', $courseId)
+                ->where('class_type', 'like', 'variant_%')
+                ->pluck('class_type')
+                ->map(function ($t) {
+                    return preg_match('/^variant_(\d+)$/i', $t, $m) ? (int)$m[1] : 0;
+                })
+                ->filter();
+
+            $nextNum = $existingVariantNums->isEmpty() ? 1 : ($existingVariantNums->max() + 1);
+            $classType = 'variant_' . $nextNum;
+        }
+
+        // Check if this variant already exists
+        if (CoursePicAssignment::where('course_id', $courseId)->where('class_type', $classType)->exists()) {
+            return redirect()->route('deputy.variants')->with('status', 'Variant ' . ucwords(str_replace('_', ' ', $classType)) . ' already exists for this course.');
+        }
+
+        // Find existing PIC for this course or first teaching lecturer
+        $existingPic = CoursePicAssignment::where('course_id', $courseId)->first()?->lecturer_id;
+        $course = Course::with('lecturers')->find($courseId);
+        $lecId = $existingPic ?? $course?->lecturers->first()?->id ?? User::whereIn('role', ['lecturer', 'lecturer_pic'])->first()?->id;
+
+        if ($lecId) {
+            CoursePicAssignment::create([
+                'course_id' => $courseId,
+                'class_type' => $classType,
+                'lecturer_id' => $lecId,
+                'assigned_by' => auth()->id(),
+            ]);
+        }
+
+        return redirect()->route('deputy.variants')->with('success', 'Added ' . ($targetType === 'global' ? 'Global Class' : 'Variant ' . $nextNum) . ' for ' . $course->name . '.');
+    }
+
+    public function deputyDeleteVariant(CoursePicAssignment $assignment)
+    {
+        $label = $assignment->label();
+        $assignment->delete();
+
+        return redirect()->route('deputy.variants')->with('success', "Removed $label.");
+    }
+
     public function questions()
     {
         $questions = ExamQuestion::with('course')
             ->where('lecturer_id', auth()->id())->latest()->get();
         $assignments = $this->myAssignments();
 
-        return view('questions.index', compact('questions', 'assignments'));
+        // Find which assignments already have exams finalized by the Deputy
+        $finalizedCourseKeys = ExamQuestion::where('lecturer_id', auth()->id())
+            ->where('status', 'finalized')
+            ->get()
+            ->map(fn($q) => $q->course_id . '-' . $q->class_type)
+            ->all();
+
+        return view('questions.index', compact('questions', 'assignments', 'finalizedCourseKeys'));
     }
 
     public function createQuestion(Request $request)
@@ -210,6 +586,16 @@ class PageController extends Controller
             $selected = $match?->id ?? $selected;
         } elseif ($request->filled('assignment') && $assignments->contains('id', (int) $request->query('assignment'))) {
             $selected = (int) $request->query('assignment');
+        }
+
+        $selectedAssignment = $assignments->firstWhere('id', $selected);
+        if ($selectedAssignment) {
+            $isFinalized = ExamQuestion::where('course_id', $selectedAssignment->course_id)
+                ->where('class_type', $selectedAssignment->class_type)
+                ->where('status', 'finalized')
+                ->exists();
+
+            abort_if($isFinalized, 403, 'This exam has already been finalized by the Deputy and cannot be edited or filled in further.');
         }
 
         $sections = $draft?->sections() ?: [ExamQuestion::blankSection()];
@@ -228,6 +614,15 @@ class PageController extends Controller
         ], $this->contentRules()));
 
         $assignment = $assignments->firstWhere('id', (int) $validated['assignment_id']);
+
+        // Check if an exam for this assignment is already finalized by the Deputy
+        $isFinalized = ExamQuestion::where('course_id', $assignment->course_id)
+            ->where('class_type', $assignment->class_type)
+            ->where('status', 'finalized')
+            ->exists();
+
+        abort_if($isFinalized, 403, 'This exam has already been finalized by the Deputy and cannot be modified.');
+
         $sections = $this->readSections($request);
         $action = $validated['action'];
 

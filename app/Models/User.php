@@ -33,15 +33,25 @@ class User extends Authenticatable
 
     public function isLecturer(): bool
     {
-        return $this->role === 'lecturer';
+        return in_array($this->role, ['lecturer', 'lecturer_pic'], true);
+    }
+
+    public function isPic(): bool
+    {
+        return $this->role === 'lecturer_pic' || $this->picAssignments()->exists();
     }
 
     public function roleLabel(): string
     {
-        return match ($this->role) {
-            'scc' => 'SCC',
-            'deputy' => 'Deputy',
-            default => 'Lecturer',
-        };
+        if ($this->role === 'scc') {
+            return 'SCC';
+        }
+        if ($this->role === 'deputy') {
+            return 'Deputy';
+        }
+        if ($this->isPic()) {
+            return 'Lecturer PIC';
+        }
+        return 'Lecturer';
     }
 }
