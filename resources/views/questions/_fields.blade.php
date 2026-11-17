@@ -87,7 +87,7 @@
 
                 <p style="margin-top: 5px;">
                     <label for="s{{ $i }}_q{{ $j }}_text"><strong>Question:</strong></label><br>
-                    <textarea id="s{{ $i }}_q{{ $j }}_text" name="sections[{{ $i }}][questions][{{ $j }}][question]" rows="3" cols="70" placeholder="Type question directly here...">{{ $q['question'] ?? '' }}</textarea>
+                    <textarea class="rich-editor" id="s{{ $i }}_q{{ $j }}_text" name="sections[{{ $i }}][questions][{{ $j }}][question]" rows="3" cols="70" placeholder="Type question directly here...">{{ $q['question'] ?? '' }}</textarea>
                 </p>
 
                 @if(!$hasSubqs)
@@ -130,7 +130,7 @@
 
                             <p style="margin: 5px 0;">
                                 <label for="s{{ $i }}_q{{ $j }}_sq{{ $k }}_text">Subquestion text:</label><br>
-                                <textarea id="s{{ $i }}_q{{ $j }}_sq{{ $k }}_text" name="sections[{{ $i }}][questions][{{ $j }}][subquestions][{{ $k }}][text]" rows="2" cols="65" placeholder="Type subquestion directly here...">{{ $sq['text'] ?? '' }}</textarea>
+                                <textarea class="rich-editor" id="s{{ $i }}_q{{ $j }}_sq{{ $k }}_text" name="sections[{{ $i }}][questions][{{ $j }}][subquestions][{{ $k }}][text]" rows="2" cols="65" placeholder="Type subquestion directly here...">{{ $sq['text'] ?? '' }}</textarea>
                             </p>
 
                             <p style="margin: 5px 0;">
@@ -171,3 +171,165 @@
     </button>
 </p>
 <p><small style="color: #666;">Tip: Any Add / Remove action automatically preserves your work and reloads the form.</small></p>
+
+@push('styles')
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/quill/2.0.0-dev.3/quill.snow.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/quill-better-table@1.2.10/dist/quill-better-table.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/mathquill/0.10.1/mathquill.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/mathquill4quill/mathquill4quill.css" rel="stylesheet">
+    <style>.ql-editor img { max-width: 100%; height: auto; }</style>
+@endpush
+
+@push('scripts')
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/quill/2.0.0-dev.3/quill.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/quill-better-table@1.2.10/dist/quill-better-table.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mathquill/0.10.1/mathquill.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mathquill4quill/mathquill4quill.js"></script>
+
+    <script>
+    (function (){
+        const textareas = document.querySelectorAll('textarea.rich-editor');
+        if (!textareas.length) return;
+
+        Quill.register({ 'modules/better-table': quillBetterTable }, true);
+        const enableMathQuill = mathquill4quill();
+        const editors = [];
+
+        const toolbarHTML = `
+            <div>
+                <span class="ql-formats">
+                    <button type="button" class="ql-bold"></button>
+                    <button type="button" class="ql-italic"></button>
+                    <button type="button" class="ql-underline"></button>
+                    <button type="button" class="ql-strike"></button>
+                    <button type="button" class="ql-script" value="sub"></button>
+                    <button type="button" class="ql-script" value="super"></button>
+                    <select class="ql-size"></select>
+                    <select class="ql-font"></select>
+                    <button type="button" class="ql-clean"></button>
+                </span>
+                <span class="ql-formats">
+                    <button type="button" class="ql-list" value="ordered"></button>
+                    <button type="button" class="ql-list" value="bullet"></button>
+                </span>
+                <span class="ql-formats">
+                    <button type="button" class="ql-formula"></button>
+                    <button type="button" class="ql-image"></button>
+                    <button type="button" class="insert-table" style="width:auto">Table</button>
+                </span>
+                <select class="ql-header"><option value="1"></option><option value="2"></option><option selected></option></select>
+                <button type="button" class="ql-blockquote"></button>
+                <button type="button" class="ql-code-block"></button>
+                <button type="button" class="ql-indent" value="-1"></button>
+                <button type="button" class="ql-indent" value="+1"></button>
+                <select class="ql-align"></select>
+                <button type="button" class="ql-direction" value="rtl"></button>
+            </div>`;
+
+        textareas.forEach(function (textarea){
+            const holder = document.createElement('div');
+            holder.innerHTML = toolbarHTML.trim();
+            const toolbar = holder.firstElementChild;
+
+            const editorEl = document.createElement('div');
+            editorEl.style.minHeight = '100px';
+            editorEl.style.background = '#fff';
+
+            textarea.style.display = 'none';
+            textarea.after(toolbar, editorEl);
+
+            const quill = new Quill(editorEl, {
+                theme: 'snow',
+                modules: {
+                    toolbar: toolbar,
+                    table: false,
+                    'better-table': {
+                        operationMenu: {
+                            items: {
+                                unmergeCells: { text: 'Unmerge cells' }
+                            },
+                            color: {
+                                colors: ['#ffffff', '#ffd6d6', '#fff3b0', '#d6f5d6', '#d6e8ff'],
+                                text: 'Background Colors'
+                            }
+                        }
+                    },
+                    keyboard: { bindings: quillBetterTable.keyboardBindings }
+                }
+            });
+
+            quill.options.modules.formula = true;
+
+            quill.getModule('toolbar').addHandler('image', function (){
+                const range = quill.getSelection(true);
+                const input = document.createElement('input');
+                input.type = 'file';
+                input.accept = 'image/png, image/jpeg, image/gif, image/webp';
+                input.onchange = async function (){
+                    const file = input.files[0];
+                    if (!file) return;
+                    const data = new FormData();
+                    data.append('image', file);
+                    data.append('_token', textarea.form.querySelector('input[name="_token"]').value);
+                    try {
+                        const res = await fetch("{{ route('questions.images.store') }}", {
+                            method: 'POST',
+                            body: data,
+                            headers: { 'Accept': 'application/json' }
+                        });
+                        if (!res.ok) throw new Error('status ' + res.status);
+                        const json = await res.json();
+                        quill.insertEmbed(range.index, 'image', json.url, 'user');
+                        quill.setSelection(range.index + 1, 0, 'silent');
+                    } catch (err){
+                        alert('Could not upload the image (' + err.message + ').');
+                    }
+                };
+                input.click();
+            });
+
+            enableMathQuill(quill,{
+                operators: [
+                    ["\\sqrt[n]{x}", "\\nthroot"],
+                    ["\\frac{x}{y}", "\\frac"],
+                    ["\\sum", "\\sum"],
+                    ["\\int", "\\int"],
+                    ["\\pi", "\\pi"],
+                    ["\\leq", "\\leq"],
+                    ["\\geq", "\\geq"],
+                    ["\\infty", "\\infty"]
+                ]
+            });
+
+        const tableBtn = toolbar.querySelector('.insert-table');
+        tableBtn.addEventListener('mousedown', function (e){
+            e.preventDefault();
+        });
+        tableBtn.addEventListener('click', function (){
+            console.log('table clicked');
+            quill.focus();
+            if (!quill.getSelection()){
+                quill.setSelection(quill.getLength() - 1, 0);
+            }
+            quill.getModule('better-table').insertTable(3, 3);
+        });
+
+            if (textarea.value.trim() !== ''){
+                quill.clipboard.dangerouslyPasteHTML(textarea.value, 'silent');
+            }
+
+            editors.push({ quill: quill, textarea: textarea });
+        });
+
+        textareas[0].form.addEventListener('submit', function (){
+            editors.forEach(function (e){
+                const html = e.quill.root.innerHTML;
+                e.textarea.value = (html === '<p><br></p>') ? '' : html;
+            });
+        });
+    })();
+    </script>
+@endpush

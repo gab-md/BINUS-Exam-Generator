@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>@yield('title') - Exam Generator</title>
+
+    @stack('styles')
 </head>
 <body>
     <h1>Exam Generator</h1>
@@ -35,10 +37,11 @@
                 @endif
                 @if(auth()->user()->role === 'deputy')
                     | <a href="{{ route('exam-recheck') }}">Exam Recheck</a>
+                    | <a href="{{ route('deputy.variants') }}">Course Variants & PIC Overview</a>
                     | <a href="{{ route('lecturer-import.form') }}">Upload Lecturer Data</a>
                     | <a href="{{ route('copy-center.index') }}">Copy Center</a>
                 @endif
-                @if(auth()->user()->role === 'lecturer')
+                @if(auth()->user()->isLecturer())
                     | <a href="{{ route('questions.index') }}">My Exam Questions</a>
                 @endif
             </p>
@@ -99,5 +102,6 @@
             }
         });
     </script>
+    @stack('scripts')
 </body>
 </html>
