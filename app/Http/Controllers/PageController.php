@@ -57,11 +57,26 @@ class PageController extends Controller
             ->latest();
 
         if ($user->role === 'scc') {
-            // SCC only views DDPS
-            $query->where('type', 'DDPS');
+            // SCC views DDPS, plus any documents uploaded by themselves (or of types SCC uploads: CO, EXAM_SCHEDULE)
+            $query->where(function ($q) use ($user) {
+                $q->where('type', 'DDPS')
+                  ->orWhere('uploaded_by', $user->id)
+                  ->orWhereIn('type', ['CO', 'EXAM_SCHEDULE']);
+            });
+        } elseif ($user->role === 'deputy') {
+            // Deputy views DDPS and MEETING_LIST, plus any documents uploaded by themselves
+            $query->where(function ($q) use ($user) {
+                $q->where('uploaded_by', $user->id)
+                  ->orWhereIn('type', ['DDPS', 'MEETING_LIST']);
+            });
         } elseif ($user->isLecturer()) {
-            // Lecturers view Course Outline (CO)
-            $query->where('type', 'CO');
+            // Lecturers view Course Outline (CO) strictly for courses where they are CURRENTLY assigned as PIC
+            $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
+                ->pluck('course_id')
+                ->unique()
+                ->filter();
+
+            $query->where('type', 'CO')->whereIn('course_id', $assignedCourseIds);
         }
 
         $documents = $query->get();
@@ -105,6 +120,26 @@ class PageController extends Controller
 
         $file = $request->file('file');
         $period = $this->currentAcademicPeriod();
+        $courseId = $validated['course_id'] ?? null;
+
+        // If it's a CO document and course_id wasn't manually selected, or if user uploaded PDF:
+        // try to auto-detect course from the PDF content if possible
+        if ($validated['type'] === 'CO') {
+            $ext = strtolower($file->getClientOriginalExtension());
+            if ($ext === 'pdf') {
+                $extractedCo = $this->parseCourseOutlinePdf($file->getRealPath());
+                if (!$courseId && !empty($extractedCo['course_name'])) {
+                    // Match course by name from database
+                    $matchedCourse = Course::where('name', 'like', '%' . trim($extractedCo['course_name']) . '%')
+                        ->orWhere('name', trim($extractedCo['course_name']))
+                        ->first();
+                    if ($matchedCourse) {
+                        $courseId = $matchedCourse->id;
+                    }
+                }
+            }
+        }
+
         $hadDdps = $validated['type'] === 'DDPS' && ExamDocument::where('type', 'DDPS')
             ->where(function ($q) use ($period) {
                 $q->where('academic_period', $period)
@@ -114,7 +149,7 @@ class PageController extends Controller
         ExamDocument::create([
             'type' => $validated['type'],
             'academic_period' => $period,
-            'course_id' => $validated['type'] === 'CO' ? ($validated['course_id'] ?? null) : null,
+            'course_id' => $validated['type'] === 'CO' ? $courseId : null,
             'title' => null,
             'file_path' => $file->store('documents'),
             'original_name' => $file->getClientOriginalName(),
@@ -122,6 +157,13 @@ class PageController extends Controller
         ]);
 
         if ($validated['type'] === 'DDPS') {
+            // Automatically extract coordinator lecturers and class variants from the DDPS file
+            try {
+                $this->syncDdpsVariants();
+            } catch (\Throwable $e) {
+                // Silently allow upload to proceed if sync encounters issue
+            }
+
             $this->notifyLecturers($hadDdps
                 ? 'The DDPS has been updated by the Deputy. Please check the latest version in Documents.'
                 : 'The Deputy has uploaded the DDPS. Please check it in Documents.');
@@ -134,9 +176,16 @@ class PageController extends Controller
     {
         $user = auth()->user();
         if ($user->role === 'scc') {
-            abort_unless($document->type === 'DDPS', 403, 'SCC can only view DDPS documents.');
+            abort_unless($document->type === 'DDPS' || $document->uploaded_by === $user->id || in_array($document->type, ['CO', 'EXAM_SCHEDULE'], true), 403, 'You do not have permission to view this document.');
+        } elseif ($user->role === 'deputy') {
+            abort_unless($document->uploaded_by === $user->id || in_array($document->type, ['DDPS', 'MEETING_LIST'], true), 403, 'You do not have permission to view this document.');
         } elseif ($user->isLecturer()) {
             abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO documents.');
+            $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
+                ->pluck('course_id')
+                ->unique()
+                ->filter();
+            abort_unless($assignedCourseIds->contains($document->course_id), 403, 'You can only view Course Outlines for courses you are currently assigned as PIC.');
         }
 
         // Only the newest document can be viewed
@@ -161,7 +210,110 @@ class PageController extends Controller
             }
         }
 
+        // If it's a Course Outline (CO) PDF, parse and display Course Information, Learning Outcomes, and Assessment Rubric
+        if ($document->type === 'CO') {
+            $ext = strtolower(pathinfo($document->original_name, PATHINFO_EXTENSION));
+            if ($ext === 'pdf') {
+                $extractedCo = $this->parseCourseOutlinePdf(Storage::path($document->file_path));
+                return response()->view('documents.co-view', [
+                    'document' => $document,
+                    'courseInfo' => $extractedCo['info'] ?? [],
+                    'los' => $extractedCo['los'] ?? [],
+                    'rubrics' => $extractedCo['rubrics'] ?? [],
+                ]);
+            }
+        }
+
         return Storage::response($document->file_path, $document->original_name);
+    }
+
+    private function parseCourseOutlinePdf(string $fullPath): array
+    {
+        $info = [
+            'course_code' => '',
+            'course_name' => '',
+            'study_program' => '',
+            'description' => '',
+        ];
+        $los = [];
+        $rubrics = [];
+
+        try {
+            if (class_exists(\Smalot\PdfParser\Parser::class) && file_exists($fullPath)) {
+                $parser = new \Smalot\PdfParser\Parser();
+                $pdf = $parser->parseFile($fullPath);
+                $text = $pdf->getText();
+
+                // 1. Extract Course Code and Course Name
+                if (preg_match('/(?:Course Outline\s+)?([A-Z]{4}\d{7})\s*[-–—]?\s*([^\n\r\|]+)/i', $text, $m)) {
+                    $info['course_code'] = trim($m[1]);
+                    $info['course_name'] = trim($m[2]);
+                }
+
+                // 2. Study Program
+                if (preg_match('/Study Program\s+([^\n\r]+)/i', $text, $sp)) {
+                    $info['study_program'] = trim($sp[1]);
+                }
+
+                // 3. Course Description
+                if (preg_match('/Course Description\s*(.*?)(?:\d+\.\s+Student Outcomes|\Z)/is', $text, $desc)) {
+                    $info['description'] = trim(preg_replace('/\s+/', ' ', $desc[1]));
+                }
+
+                // 4. Learning Outcomes (LO)
+                if (preg_match('/Learning Outcomes\s*(?:On successful completion[^\n\r]*)?(.*?)(?:\d+\.\s+Teaching|5\.|\Z)/is', $text, $loSec)) {
+                    preg_match_all('/(?:•|\*|-)?\s*(LO\s*\d+)\s*[:\-–]\s*([^\n\r]+)/i', $loSec[1], $loMatches, PREG_SET_ORDER);
+                    foreach ($loMatches as $lm) {
+                        $los[] = [
+                            'code' => trim($lm[1]),
+                            'description' => trim($lm[2]),
+                        ];
+                    }
+                }
+
+                // 5. Assessment Rubric (Study Program Specific Outcomes)
+                $rubricMatches = preg_split('/(?=\bLO\s*\d+\s*\n\s*\d+\.\d+\.)/i', $text);
+                foreach ($rubricMatches as $part) {
+                    $part = trim($part);
+                    if (!preg_match('/^LO\s*(\d+)\s*\n\s*(\d+\.\d+\..*)$/is', $part, $m)) {
+                        continue;
+                    }
+                    $lo = 'LO ' . $m[1];
+                    $body = $m[2];
+
+                    if (preg_match('/^(.*?)(?=\n\s*(?:The explanation|Explanation is|The distinction|The identification|The constructed|The\b|Explanation\b))/is', $body, $indMatch)) {
+                        $indicator = preg_replace('/\s+/', ' ', trim($indMatch[1]));
+                        $desc = trim(substr($body, strlen($indMatch[0])));
+                    } else {
+                        $lines = explode("\n", $body);
+                        $indicator = preg_replace('/\s+/', ' ', trim($lines[0]));
+                        $desc = trim(implode("\n", array_slice($lines, 1)));
+                    }
+
+                    $descLines = array_filter(explode("\n", $desc), function($l) {
+                        $lt = trim($l);
+                        return !preg_match('/^(Course Outline|FM - BINUS|Study Program|Assessment Activity|THEORY:|LAB:|8\.\s+Evaluation|9\.\s+Assessment)/i', $lt);
+                    });
+                    $cleanDesc = preg_replace('/\s+/', ' ', trim(implode(' ', $descLines)));
+
+                    $rubrics[] = [
+                        'lo' => $lo,
+                        'indicator' => $indicator,
+                        'proficiency_summary' => $cleanDesc,
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {
+            // Silently fallback if PDF is scanned or malformed
+        }
+
+        return [
+            'course_name' => $info['course_name'],
+            'course_code' => $info['course_code'],
+            'info' => $info,
+            'los' => $los,
+            'rubrics' => $rubrics,
+        ];
     }
 
     private function parseDdpsFile(string $fullPath, string $ext): array
@@ -272,9 +424,16 @@ class PageController extends Controller
     {
         $user = auth()->user();
         if ($user->role === 'scc') {
-            abort_unless($document->type === 'DDPS', 403, 'SCC can only view DDPS documents.');
+            abort_unless($document->type === 'DDPS' || $document->uploaded_by === $user->id || in_array($document->type, ['CO', 'EXAM_SCHEDULE'], true), 403, 'You do not have permission to download this document.');
+        } elseif ($user->role === 'deputy') {
+            abort_unless($document->uploaded_by === $user->id || in_array($document->type, ['DDPS', 'MEETING_LIST'], true), 403, 'You do not have permission to download this document.');
         } elseif ($user->isLecturer()) {
             abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO documents.');
+            $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
+                ->pluck('course_id')
+                ->unique()
+                ->filter();
+            abort_unless($assignedCourseIds->contains($document->course_id), 403, 'You can only view Course Outlines for courses you are currently assigned as PIC.');
         }
 
         abort_unless(Storage::exists($document->file_path), 404, 'The file is missing from storage.');
@@ -339,26 +498,7 @@ class PageController extends Controller
         }
 
         $courseMap = $courses->keyBy(fn($c) => strtolower(trim($c->name)));
-        // Distribute DDPS variants cleanly among the 3 decoy lecturers
-        $decoys = User::whereIn('email', ['dosen1@gmail.com', 'dosen2@gmail.com', 'dosen3@gmail.com'])->get();
-        if ($decoys->isEmpty()) {
-            $decoyAccounts = [
-                ['name' => 'Lecturer 1', 'email' => 'dosen1@gmail.com', 'role' => 'lecturer'],
-                ['name' => 'Lecturer 2', 'email' => 'dosen2@gmail.com', 'role' => 'lecturer'],
-                ['name' => 'Lecturer 3', 'email' => 'dosen3@gmail.com', 'role' => 'lecturer'],
-            ];
-            foreach ($decoyAccounts as $acc) {
-                User::firstOrCreate(
-                    ['email' => $acc['email']],
-                    ['name' => $acc['name'], 'role' => $acc['role'], 'password' => 'Exam@12345', 'must_change_password' => false]
-                );
-            }
-            $decoys = User::whereIn('email', ['dosen1@gmail.com', 'dosen2@gmail.com', 'dosen3@gmail.com'])->get();
-        }
-
-        $allLecturers = $decoys;
-        $decoyCount = $decoys->count();
-        $decoyIndex = 0;
+        $allLecturers = User::whereIn('role', ['lecturer', 'lecturer_pic'])->get();
 
         $ddpsByCourse = [];
         foreach ($ddpsSchedule as $item) {
@@ -389,31 +529,80 @@ class PageController extends Controller
                     $classType = $hasMultiple ? 'variant_' . $regularCounter : 'regular';
                 }
 
-                $exists = CoursePicAssignment::where('course_id', $courseId)
-                    ->where('class_type', $classType)
-                    ->exists();
+                // Try to resolve lecturer coordinator from DDPS item if present
+                $coordString = trim($item['coordinator'] ?? '');
+                $matchedLecId = null;
 
-                if (!$exists) {
-                    // Assign evenly across the 3 decoy lecturers
-                    $lecId = $decoys[$decoyIndex % $decoyCount]->id;
-                    $decoyIndex++;
+                if ($coordString !== '' && $coordString !== '-') {
+                    // Extract code and name from "D4689 - Rulyna, S.Kom., M.M." or similar
+                    $parts = explode('-', $coordString, 2);
+                    $coordCode = trim($parts[0]);
+                    $coordName = trim($parts[1] ?? '');
 
-                    if ($lecId) {
+                    // Clean titles from name (e.g. "Rulyna, S.Kom., M.M." -> "Rulyna")
+                    $cleanName = preg_replace('/,.*$/', '', $coordName);
+                    $cleanName = trim($cleanName);
+
+                    // 1. Try matching by exact name
+                    $matchedLecturer = $allLecturers->first(function ($lec) use ($cleanName, $coordName) {
+                        return strcasecmp($lec->name, $cleanName) === 0 || strcasecmp($lec->name, $coordName) === 0;
+                    });
+
+                    // 2. Try partial name match
+                    if (!$matchedLecturer && strlen($cleanName) >= 3) {
+                        $matchedLecturer = $allLecturers->first(function ($lec) use ($cleanName) {
+                            return stripos($lec->name, $cleanName) !== false || stripos($cleanName, $lec->name) !== false;
+                        });
+                    }
+
+                    // 3. Fallback: match by code/email or create a lecturer account for them
+                    if (!$matchedLecturer) {
+                        $email = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $coordCode ?: $cleanName)) . '@binus.ac.id';
+                        $displayName = $coordName ?: ($coordCode ?: 'Lecturer');
+                        $matchedLecturer = User::firstOrCreate(
+                            ['email' => $email],
+                            [
+                                'name' => $displayName,
+                                'role' => 'lecturer',
+                                'password' => 'Exam@12345',
+                                'must_change_password' => false,
+                            ]
+                        );
+                        $allLecturers->push($matchedLecturer);
+                    }
+
+                    if ($matchedLecturer) {
+                        $matchedLecId = $matchedLecturer->id;
                         \Illuminate\Support\Facades\DB::table('course_lecturer')->upsert([
                             'course_id' => $courseId,
-                            'user_id' => $lecId,
+                            'user_id' => $matchedLecId,
                             'created_at' => now(),
                             'updated_at' => now(),
                         ], ['course_id', 'user_id'], ['updated_at']);
+                    }
+                }
 
-                        CoursePicAssignment::create([
-                            'course_id'   => $courseId,
-                            'class_type'  => $classType,
-                            'lecturer_id' => $lecId,
+                $assignment = CoursePicAssignment::where('course_id', $courseId)
+                    ->where('class_type', $classType)
+                    ->first();
+
+                if ($assignment) {
+                    // Update the existing assignment with extracted coordinator if found
+                    if ($matchedLecId && $assignment->lecturer_id !== $matchedLecId) {
+                        $assignment->update([
+                            'lecturer_id' => $matchedLecId,
                             'assigned_by' => auth()->id(),
                         ]);
                         $syncedCount++;
                     }
+                } else {
+                    CoursePicAssignment::create([
+                        'course_id'   => $courseId,
+                        'class_type'  => $classType,
+                        'lecturer_id' => $matchedLecId,
+                        'assigned_by' => auth()->id(),
+                    ]);
+                    $syncedCount++;
                 }
             }
         }
@@ -444,9 +633,12 @@ class PageController extends Controller
         // Clean up legacy var_1, var_7, etc. from earlier runs if any
         CoursePicAssignment::where('class_type', 'like', 'var_%')->delete();
 
-        // If no assignments exist at all, auto-populate initially from DDPS
-        if (CoursePicAssignment::count() === 0 && !empty($ddpsSchedule)) {
-            $this->syncDdpsVariants();
+        // Ensure every course has at least 1 default Regular variant (with no PIC by default)
+        foreach ($courses as $c) {
+            CoursePicAssignment::firstOrCreate(
+                ['course_id' => $c->id, 'class_type' => 'regular'],
+                ['lecturer_id' => null, 'assigned_by' => null]
+            );
         }
 
         $assignments = CoursePicAssignment::with(['lecturer', 'course'])->get();
@@ -552,14 +744,28 @@ class PageController extends Controller
 
     public function deletePicAssignment(CoursePicAssignment $assignment)
     {
-        $assignment->delete();
+        // If the variant exists (e.g. global class or specific variant), unassign the lecturer
+        // so the variant row remains intact, but the lecturer is no longer PIC
+        $assignment->update([
+            'lecturer_id' => null,
+            'assigned_by' => auth()->id(),
+        ]);
 
-        return redirect()->route('pic-assignments.index')->with('success', 'PIC assignment removed.');
+        return redirect()->route('pic-assignments.index')->with('success', 'PIC removed from ' . $assignment->label() . ' (variant retained).');
     }
 
     public function deputyVariants()
     {
         $courses = Course::with('lecturers')->orderBy('name')->get();
+
+        // Ensure every course has at least 1 default Regular variant (with no PIC by default)
+        foreach ($courses as $c) {
+            CoursePicAssignment::firstOrCreate(
+                ['course_id' => $c->id, 'class_type' => 'regular'],
+                ['lecturer_id' => null, 'assigned_by' => null]
+            );
+        }
+
         $assignments = CoursePicAssignment::with(['lecturer', 'course'])->get();
         $assignmentsByCourse = $assignments->groupBy('course_id');
 
@@ -606,25 +812,23 @@ class PageController extends Controller
             return redirect()->route('deputy.variants')->with('status', 'Variant ' . ucwords(str_replace('_', ' ', $classType)) . ' already exists for this course.');
         }
 
-        // Find existing PIC for this course or first teaching lecturer
-        $existingPic = CoursePicAssignment::where('course_id', $courseId)->first()?->lecturer_id;
-        $course = Course::with('lecturers')->find($courseId);
-        $lecId = $existingPic ?? $course?->lecturers->first()?->id ?? User::whereIn('role', ['lecturer', 'lecturer_pic'])->first()?->id;
-
-        if ($lecId) {
-            CoursePicAssignment::create([
-                'course_id' => $courseId,
-                'class_type' => $classType,
-                'lecturer_id' => $lecId,
-                'assigned_by' => auth()->id(),
-            ]);
-        }
+        CoursePicAssignment::create([
+            'course_id' => $courseId,
+            'class_type' => $classType,
+            'lecturer_id' => null,
+            'assigned_by' => auth()->id(),
+        ]);
 
         return redirect()->route('deputy.variants')->with('success', 'Added ' . ($targetType === 'global' ? 'Global Class' : 'Variant ' . $nextNum) . ' for ' . $course->name . '.');
     }
 
     public function deputyDeleteVariant(CoursePicAssignment $assignment)
     {
+        // Prevent removal of the default Regular variant
+        if ($assignment->class_type === 'regular') {
+            return redirect()->route('deputy.variants')->with('status', 'The regular variant is mandatory and cannot be removed.');
+        }
+
         $label = $assignment->label();
         $assignment->delete();
 
@@ -682,7 +886,28 @@ class PageController extends Controller
             ->latest('id')
             ->first();
 
-        return view('questions.create', compact('assignments', 'draft', 'selected', 'sections', 'ddps'));
+        // Find CO document for this course
+        $coDocument = null;
+        $extractedCo = null;
+        if ($selectedAssignment) {
+            $coDocument = ExamDocument::where('type', 'CO')
+                ->where('course_id', $selectedAssignment->course_id)
+                ->where(function ($q) use ($period) {
+                    $q->where('academic_period', $period)
+                      ->orWhereNull('academic_period');
+                })
+                ->latest('id')
+                ->first();
+
+            if ($coDocument && Storage::exists($coDocument->file_path)) {
+                $ext = strtolower(pathinfo($coDocument->original_name, PATHINFO_EXTENSION));
+                if ($ext === 'pdf') {
+                    $extractedCo = $this->parseCourseOutlinePdf(Storage::path($coDocument->file_path));
+                }
+            }
+        }
+
+        return view('questions.create', compact('assignments', 'draft', 'selected', 'sections', 'ddps', 'coDocument', 'extractedCo'));
     }
 
     public function storeQuestion(Request $request)
@@ -800,7 +1025,26 @@ class PageController extends Controller
 
         $sections = $question->sections() ?: [ExamQuestion::blankSection()];
 
-        return view('questions.edit', compact('question', 'sections'));
+        // Find CO document for this course
+        $period = $this->currentAcademicPeriod();
+        $coDocument = ExamDocument::where('type', 'CO')
+            ->where('course_id', $question->course_id)
+            ->where(function ($q) use ($period) {
+                $q->where('academic_period', $period)
+                  ->orWhereNull('academic_period');
+            })
+            ->latest('id')
+            ->first();
+
+        $extractedCo = null;
+        if ($coDocument && Storage::exists($coDocument->file_path)) {
+            $ext = strtolower(pathinfo($coDocument->original_name, PATHINFO_EXTENSION));
+            if ($ext === 'pdf') {
+                $extractedCo = $this->parseCourseOutlinePdf(Storage::path($coDocument->file_path));
+            }
+        }
+
+        return view('questions.edit', compact('question', 'sections', 'coDocument', 'extractedCo'));
     }
 
     public function updateQuestion(Request $request, ExamQuestion $question)

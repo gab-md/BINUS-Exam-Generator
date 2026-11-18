@@ -16,12 +16,33 @@
     <form method="POST" action="{{ route('documents.store') }}" enctype="multipart/form-data" onsubmit="return confirm('Are you sure you want to upload this document?')">
         @csrf
         <p><label for="type">Document Type</label><br>
-            <select id="type" name="type" required>
+            <select id="type" name="type" required onchange="toggleCourseSelect(this.value)">
                 @foreach($uploadTypes as $value => $label)
                     <option value="{{ $value }}" @selected(old('type') === $value)>{{ $label }}</option>
                 @endforeach
             </select>
         </p>
+
+        @if(array_key_exists('CO', $uploadTypes))
+            <p id="course_select_container" style="{{ old('type', array_key_first($uploadTypes)) === 'CO' ? '' : 'display: none;' }}">
+                <label for="course_id">Course</label><br>
+                <select id="course_id" name="course_id">
+                    <option value="">-- Auto-detect from PDF (or choose course) --</option>
+                    @foreach($courses as $course)
+                        <option value="{{ $course->id }}" @selected((int) old('course_id') === $course->id)>{{ $course->name }}</option>
+                    @endforeach
+                </select>
+                <br><small style="color: #666;">Leave empty to let the system auto-detect the course from the uploaded Course Outline PDF.</small>
+            </p>
+            <script>
+                function toggleCourseSelect(type) {
+                    var container = document.getElementById('course_select_container');
+                    if (container) {
+                        container.style.display = (type === 'CO') ? 'block' : 'none';
+                    }
+                }
+            </script>
+        @endif
 
         <p><label for="file">File (pdf, doc, docx, xls, xlsx, ppt, pptx, csv, txt; max 10 MB)</label><br>
             <input type="file" id="file" name="file" required>
@@ -36,6 +57,7 @@
     <thead>
         <tr>
             <th>Type</th>
+            <th>Course</th>
             <th>File</th>
             <th>Uploaded by</th>
             <th>Uploaded</th>
@@ -47,9 +69,11 @@
             @php
                 $groupKey = $document->type . '-' . ($document->course_id ?? 0);
                 $isDdps = $document->type === 'DDPS';
+                $isCo = $document->type === 'CO';
             @endphp
             <tr>
                 <td>{{ $document->typeLabel() }}</td>
+                <td>{{ $document->course?->name ?? '-' }}</td>
                 <td>{{ $document->original_name }}</td>
                 <td>{{ $document->uploader?->name }}</td>
                 <td><time class="local-time" datetime="{{ $document->created_at->toIso8601String() }}">{{ $document->created_at->format('Y-m-d H:i') }}</time></td>
@@ -60,8 +84,8 @@
                             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                         </button>
 
-                        {{-- View: DDPS opens the extracted DDPS in the same tab, other types open the file in a new tab --}}
-                        <a class="icon-btn" href="{{ route('documents.view', $document) }}" @unless($isDdps) target="_blank" rel="noopener" @endunless title="{{ $isDdps ? 'View Extracted DDPS' : 'View' }}" aria-label="{{ $isDdps ? 'View Extracted DDPS' : 'View' }}">
+                        {{-- View: DDPS and CO open extracted view in the same tab, other types open in a new tab --}}
+                        <a class="icon-btn" href="{{ route('documents.view', $document) }}" @unless($isDdps || $isCo) target="_blank" rel="noopener" @endunless title="{{ $isDdps ? 'View Extracted DDPS' : ($isCo ? 'View Extracted Course Outline' : 'View') }}" aria-label="{{ $isDdps ? 'View Extracted DDPS' : ($isCo ? 'View Extracted Course Outline' : 'View') }}">
                             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                         </a>
 
@@ -73,7 +97,7 @@
                 </td>
             </tr>
         @empty
-            <tr><td colspan="5">No documents found.</td></tr>
+            <tr><td colspan="6">No documents found.</td></tr>
         @endforelse
     </tbody>
 </table>
@@ -115,6 +139,7 @@
 
     function openHistory(key){
         const isDdps = key.startsWith('DDPS-');
+        const isCo = key.startsWith('CO-');
         const body = document.getElementById('history-body');
         body.innerHTML = '';
         (uploadHistory[key] || []).forEach((item, i) => {
@@ -125,7 +150,9 @@
             const actions = tr.insertCell();
             const iconRow = document.createElement('div');
             iconRow.className = 'icon-row';
-            if (i === 0) iconRow.append(makeIconLink(item.view_url, isDdps ? 'View Extracted DDPS' : 'View', eyeSvg, !isDdps));
+            const viewTitle = isDdps ? 'View Extracted DDPS' : (isCo ? 'View Extracted Course Outline' : 'View');
+            const openInNewTab = !(isDdps || isCo);
+            if (i === 0) iconRow.append(makeIconLink(item.view_url, viewTitle, eyeSvg, openInNewTab));
             iconRow.append(makeIconLink(item.download_url, isDdps ? 'Download Original File' : 'Download', downloadSvg, false));
             actions.append(iconRow);
         });

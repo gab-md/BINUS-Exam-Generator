@@ -9,13 +9,16 @@
 </p>
 
 @if($multiPics->isNotEmpty())
-    <p style="background: #fff3cd; color: #856404; padding: 8px; border: 1px solid #ffeeba;">
+    <div style="background: #fff3cd; color: #856404; padding: 10px 14px; border: 1px solid #ffeeba; border-radius: 4px; margin-bottom: 15px;">
         <strong>Notice:</strong>
-        @foreach($multiPics as $items)
-            {{ $items->first()->lecturer?->name }} is assigned to {{ $items->pluck('course_id')->unique()->count() }} courses ({{ $items->pluck('course.name')->unique()->implode(', ') }}).
-            @if(!$loop->last) | @endif
-        @endforeach
-    </p>
+        <ul style="margin: 6px 0 0 20px; padding: 0;">
+            @foreach($multiPics as $items)
+                <li>
+                    <strong>{{ $items->first()->lecturer?->name }}</strong> is assigned to {{ $items->pluck('course_id')->unique()->count() }} courses ({{ $items->pluck('course.name')->unique()->implode(', ') }}).
+                </li>
+            @endforeach
+        </ul>
+    </div>
 @endif
 
 <table border="1" cellpadding="4">
@@ -48,11 +51,15 @@
                             @endif
                         </td>
                         <td>
-                            <form method="POST" action="{{ route('deputy.variants.destroy', $assignment) }}" onsubmit="return confirm('Remove variant {{ $assignment->label() }}?')">
-                                @csrf
-                                @method('DELETE')
-                                <button type="submit">Remove</button>
-                            </form>
+                            @if($assignment->class_type === 'regular')
+                                <span style="color: #888; font-size: 0.85em;">Default (Fixed)</span>
+                            @else
+                                <form method="POST" action="{{ route('deputy.variants.destroy', $assignment) }}" onsubmit="return confirm('Remove variant {{ $assignment->label() }}?')">
+                                    @csrf
+                                    @method('DELETE')
+                                    <button type="submit">Remove</button>
+                                </form>
+                            @endif
                         </td>
                     </tr>
                 @endforeach
@@ -73,27 +80,32 @@
     </tbody>
 </table>
 
-{{-- Hidden Form for Adding Variants --}}
-<form id="addVariantForm" method="POST" action="{{ route('deputy.variants.store') }}" style="display: none;">
-    @csrf
-    <input type="hidden" id="formCourseId" name="course_id" value="">
-    <input type="hidden" id="formTargetType" name="target_type" value="">
-</form>
+{{-- Modal Dialog for Adding Variants --}}
+<dialog id="addVariantModal" onclick="if (event.target === this) this.close()" style="padding: 20px; border: 1px solid #ccc; border-radius: 6px;">
+    <h3 style="margin-top: 0;">Add Variant</h3>
+    <p>Choose which type of variant to add for <strong id="modalCourseName"></strong>:</p>
+    <form id="addVariantForm" method="POST" action="{{ route('deputy.variants.store') }}">
+        @csrf
+        <input type="hidden" id="formCourseId" name="course_id" value="">
+        <input type="hidden" id="formTargetType" name="target_type" value="">
+        <div style="display: flex; gap: 10px; margin-top: 15px;">
+            <button type="button" onclick="submitVariant('regular')" style="padding: 6px 14px; cursor: pointer;">+ Regular Variant</button>
+            <button type="button" onclick="submitVariant('global')" style="padding: 6px 14px; cursor: pointer;">+ Global Class</button>
+            <button type="button" onclick="document.getElementById('addVariantModal').close()" style="padding: 6px 14px; cursor: pointer; color: #555;">Cancel</button>
+        </div>
+    </form>
+</dialog>
 
 <script>
     function promptAddVariant(courseId, courseName) {
-        var choice = confirm("Would you like to add a variant for Regular Class or Global Class?\n\n- Click OK for Regular Class (creates next variant)\n- Click Cancel for Global Class");
-        
-        var form = document.getElementById('addVariantForm');
         document.getElementById('formCourseId').value = courseId;
-        
-        if (choice) {
-            document.getElementById('formTargetType').value = 'regular';
-        } else {
-            document.getElementById('formTargetType').value = 'global';
-        }
-        
-        form.submit();
+        document.getElementById('modalCourseName').textContent = courseName;
+        document.getElementById('addVariantModal').showModal();
+    }
+
+    function submitVariant(type) {
+        document.getElementById('formTargetType').value = type;
+        document.getElementById('addVariantForm').submit();
     }
 </script>
 @endsection

@@ -10,6 +10,8 @@
     <p role="alert"><strong>Deputy notes:</strong> {{ $question->deputy_notes }}</p>
 @endif
 
+@include('questions._co_reference')
+
 <form method="POST" action="{{ route('questions.update', $question) }}">
     @csrf
     @method('PUT')

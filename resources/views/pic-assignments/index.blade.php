@@ -14,13 +14,16 @@
 </div>
 
 @if($multiPics->isNotEmpty())
-    <p style="background: #fff3cd; color: #856404; padding: 8px; border: 1px solid #ffeeba;">
+    <div style="background: #fff3cd; color: #856404; padding: 10px 14px; border: 1px solid #ffeeba; border-radius: 4px; margin-bottom: 15px;">
         <strong>Notice:</strong>
-        @foreach($multiPics as $items)
-            {{ $items->first()->lecturer?->name }} is assigned to {{ $items->pluck('course_id')->unique()->count() }} courses ({{ $items->pluck('course.name')->unique()->implode(', ') }}).
-            @if(!$loop->last) | @endif
-        @endforeach
-    </p>
+        <ul style="margin: 6px 0 0 20px; padding: 0;">
+            @foreach($multiPics as $items)
+                <li>
+                    <strong>{{ $items->first()->lecturer?->name }}</strong> is assigned to {{ $items->pluck('course_id')->unique()->count() }} courses ({{ $items->pluck('course.name')->unique()->implode(', ') }}).
+                </li>
+            @endforeach
+        </ul>
+    </div>
 @endif
 
 <table border="1" cellpadding="4">
@@ -64,11 +67,15 @@
                             </form>
                         </td>
                         <td>
-                            <form method="POST" action="{{ route('pic-assignments.destroy', $assignment) }}" onsubmit="return confirm('Are you sure you want to remove this PIC assignment?')">
-                                @csrf
-                                @method('DELETE')
-                                <button type="submit">Remove</button>
-                            </form>
+                            @if($assignment->lecturer_id)
+                                <form method="POST" action="{{ route('pic-assignments.destroy', $assignment) }}" onsubmit="return confirm('Are you sure you want to remove the PIC from this variant?')">
+                                    @csrf
+                                    @method('DELETE')
+                                    <button type="submit">Remove PIC</button>
+                                </form>
+                            @else
+                                <span style="color: #999;">-</span>
+                            @endif
                         </td>
                     </tr>
                 @endforeach

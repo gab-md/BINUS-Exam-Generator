@@ -8,6 +8,8 @@
 <p>Reference: <a href="{{ route('documents.index') }}">Documents</a> (DDPS and your CO).
     @if($ddps) Latest DDPS: {{ $ddps->original_name }} @else The DDPS has not been uploaded yet. @endif</p>
 
+@include('questions._co_reference')
+
 <form method="POST" action="{{ route('questions.store') }}">
     @csrf
     <input type="hidden" name="draft_id" value="{{ $draft?->id }}">
