@@ -42,7 +42,22 @@ class PageController extends Controller
         $courses = Course::orderBy('name')->get();
         $currentDdpsId = ExamDocument::where('type', 'DDPS')->latest('id')->value('id');
 
-        return view('documents.index', compact('documents', 'uploadTypes', 'courses', 'currentDdpsId'));
+        // Upload history per document
+        $history = $documents->sortByDesc('id')
+            ->groupBy(fn ($d) => $d->type . '-' . ($d->course_id ?? 0))
+            ->map(fn ($group) => $group->take(10)->values()->map(fn ($d) => [
+                'id' => $d->id,
+                'name' => $d->original_name,
+                'uploaded_at' => $d->created_at->toIso8601String(),
+                'view_url' => route('documents.view', $d),
+                'download_url' => route('documents.download', $d),
+            ]));
+
+        $documents = $documents
+            ->filter(fn ($d) => $d->id === $history[$d->type . '-' . ($d->course_id ?? 0)][0]['id'])
+            ->values();
+
+        return view('documents.index', compact('documents', 'uploadTypes', 'courses', 'currentDdpsId', 'history'));
     }
 
     public function uploadDocument(Request $request)
@@ -84,6 +99,12 @@ class PageController extends Controller
         } elseif ($user->isLecturer()) {
             abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO documents.');
         }
+
+        // Only the newest document can be viewed
+        $latestId = ExamDocument::where('type', $document->type)
+            ->where('course_id', $document->course_id)
+            ->max('id');
+        abort_unless((int) $document->id === (int) $latestId, 403, 'Only the latest document can be viewed.');
 
         abort_unless(Storage::exists($document->file_path), 404, 'The file is missing from storage.');
 
