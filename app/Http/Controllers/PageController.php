@@ -17,11 +17,11 @@ class PageController extends Controller
 {
     public function home()
     {
-        return match (auth()->user()->role) {
-            'scc' => redirect()->route('exam-recheck'),
-            'deputy' => redirect()->route('exam-recheck'),
-            default => redirect()->route('documents.index'),
-        };
+        if (!auth()->check()) {
+            return redirect()->route('login');
+        }
+
+        return redirect()->route('login');
     }
 
     public function currentAcademicPeriod(): string

@@ -36,7 +36,7 @@ class LoginController extends Controller
             return redirect()->route('password.change.form');
         }
 
-        return redirect('/');
+        return redirect()->route('documents.index');
     }
 
     public function logout(Request $request)
@@ -90,6 +90,6 @@ class LoginController extends Controller
         $user->must_change_password = false;
         $user->save();
 
-        return redirect('/')->with('success', 'Password changed.');
+        return redirect()->route('documents.index')->with('success', 'Password changed.');
     }
 }

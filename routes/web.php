@@ -6,6 +6,11 @@ use App\Http\Controllers\PageController;
 use App\Http\Controllers\QuestionImageController;
 use Illuminate\Support\Facades\Route;
 
+// Root URL redirects to login
+Route::get('/', function () {
+    return redirect()->route('login');
+})->name('home');
+
 // ---------- Guests ----------
 Route::middleware('guest')->group(function () {
     Route::get('/login', [LoginController::class, 'showLogin'])->name('login');
@@ -24,8 +29,6 @@ Route::middleware('auth')->group(function () {
 
 // ---------- The app ----------
 Route::middleware(['auth', 'password.changed'])->group(function () {
-    // Default page per role: SCC -> exam generate, Deputy -> exam recheck, Lecturer -> documents
-    Route::get('/', [PageController::class, 'home'])->name('home');
 
     // Documents (view/download for everyone; upload form is on the same page)
     Route::get('/documents', [PageController::class, 'documents'])->name('documents.index');
