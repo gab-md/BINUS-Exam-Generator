@@ -16,6 +16,22 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // When running "php artisan serve", wipe existing session files so restarting the server
+        // immediately resets all active sessions and requires logging in again.
+        if ($this->app->runningInConsole()) {
+            $argv = $_SERVER['argv'] ?? [];
+            if (in_array('serve', $argv, true)) {
+                $sessionPath = storage_path('framework/sessions');
+                if (is_dir($sessionPath)) {
+                    foreach (glob($sessionPath . '/*') as $file) {
+                        if (is_file($file) && basename($file) !== '.gitignore') {
+                            @unlink($file);
+                        }
+                    }
+                }
+            }
+        }
+
         // Data every page needs: lecturer notifications and the SCC multi-PIC banner.
         View::composer('layouts.app', function ($view) {
             $user = auth()->user();
