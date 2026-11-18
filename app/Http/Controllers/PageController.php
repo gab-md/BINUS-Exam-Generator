@@ -24,10 +24,37 @@ class PageController extends Controller
         };
     }
 
+    public function currentAcademicPeriod(): string
+    {
+        if (session()->has('academic_period')) {
+            return session('academic_period');
+        }
+
+        $serverNow = now();
+        $month = (int) $serverNow->format('n');
+        $year = (int) $serverNow->format('Y');
+
+        if ($month >= 3 && $month <= 8) {
+            $curSem = 'Genap';
+            $curAy = ($year - 1) . '/' . $year;
+        } else {
+            $curSem = 'Ganjil';
+            $curAy = ($month >= 9) ? $year . '/' . ($year + 1) : ($year - 1) . '/' . $year;
+        }
+
+        return "Semester {$curSem} {$curAy}";
+    }
+
     public function documents()
     {
         $user = auth()->user();
-        $query = ExamDocument::with(['course', 'uploader'])->latest();
+        $period = $this->currentAcademicPeriod();
+        $query = ExamDocument::with(['course', 'uploader'])
+            ->where(function ($q) use ($period) {
+                $q->where('academic_period', $period)
+                  ->orWhereNull('academic_period');
+            })
+            ->latest();
 
         if ($user->role === 'scc') {
             // SCC only views DDPS
@@ -40,7 +67,13 @@ class PageController extends Controller
         $documents = $query->get();
         $uploadTypes = $this->uploadTypesFor($user->role);
         $courses = Course::orderBy('name')->get();
-        $currentDdpsId = ExamDocument::where('type', 'DDPS')->latest('id')->value('id');
+        $currentDdpsId = ExamDocument::where('type', 'DDPS')
+            ->where(function ($q) use ($period) {
+                $q->where('academic_period', $period)
+                  ->orWhereNull('academic_period');
+            })
+            ->latest('id')
+            ->value('id');
 
         // Upload history per document
         $history = $documents->sortByDesc('id')
@@ -71,10 +104,16 @@ class PageController extends Controller
         ]);
 
         $file = $request->file('file');
-        $hadDdps = $validated['type'] === 'DDPS' && ExamDocument::where('type', 'DDPS')->exists();
+        $period = $this->currentAcademicPeriod();
+        $hadDdps = $validated['type'] === 'DDPS' && ExamDocument::where('type', 'DDPS')
+            ->where(function ($q) use ($period) {
+                $q->where('academic_period', $period)
+                  ->orWhereNull('academic_period');
+            })->exists();
 
         ExamDocument::create([
             'type' => $validated['type'],
+            'academic_period' => $period,
             'course_id' => $validated['type'] === 'CO' ? ($validated['course_id'] ?? null) : null,
             'title' => null,
             'file_path' => $file->store('documents'),
@@ -278,7 +317,14 @@ class PageController extends Controller
 
     public function syncDdpsVariants()
     {
-        $ddpsDoc = ExamDocument::where('type', 'DDPS')->latest('id')->first();
+        $period = $this->currentAcademicPeriod();
+        $ddpsDoc = ExamDocument::where('type', 'DDPS')
+            ->where(function ($q) use ($period) {
+                $q->where('academic_period', $period)
+                  ->orWhereNull('academic_period');
+            })
+            ->latest('id')
+            ->first();
         if (!$ddpsDoc || !Storage::exists($ddpsDoc->file_path)) {
             return redirect()->route('pic-assignments.index')->with('status', 'No DDPS document found to sync.');
         }
@@ -380,7 +426,14 @@ class PageController extends Controller
         $courses = Course::with('lecturers')->orderBy('name')->get();
 
         // Check if there is a DDPS document uploaded
-        $ddpsDoc = ExamDocument::where('type', 'DDPS')->latest('id')->first();
+        $period = $this->currentAcademicPeriod();
+        $ddpsDoc = ExamDocument::where('type', 'DDPS')
+            ->where(function ($q) use ($period) {
+                $q->where('academic_period', $period)
+                  ->orWhereNull('academic_period');
+            })
+            ->latest('id')
+            ->first();
         $ddpsSchedule = [];
         if ($ddpsDoc && Storage::exists($ddpsDoc->file_path)) {
             $ext = strtolower(pathinfo($ddpsDoc->original_name, PATHINFO_EXTENSION));
@@ -620,7 +673,14 @@ class PageController extends Controller
         }
 
         $sections = $draft?->sections() ?: [ExamQuestion::blankSection()];
-        $ddps = ExamDocument::where('type', 'DDPS')->latest('id')->first();
+        $period = $this->currentAcademicPeriod();
+        $ddps = ExamDocument::where('type', 'DDPS')
+            ->where(function ($q) use ($period) {
+                $q->where('academic_period', $period)
+                  ->orWhereNull('academic_period');
+            })
+            ->latest('id')
+            ->first();
 
         return view('questions.create', compact('assignments', 'draft', 'selected', 'sections', 'ddps'));
     }
@@ -803,7 +863,15 @@ class PageController extends Controller
     {
         abort_unless($question->status === 'submitted', 422, 'Only submitted exams can be generated.');
 
-        if (!ExamDocument::where('type', 'DDPS')->exists()) {
+        $period = $this->currentAcademicPeriod();
+        $hasDdps = ExamDocument::where('type', 'DDPS')
+            ->where(function ($q) use ($period) {
+                $q->where('academic_period', $period)
+                  ->orWhereNull('academic_period');
+            })
+            ->exists();
+
+        if (!$hasDdps) {
             return back()->with('error', 'The Deputy must upload the DDPS before an exam can be generated.');
         }
 
@@ -814,12 +882,18 @@ class PageController extends Controller
 
     public function examRecheck()
     {
+        $period = $this->currentAcademicPeriod();
         if (auth()->user()->role === 'scc') {
             $submittedQuestions = ExamQuestion::with(['course', 'lecturer'])
                 ->where('status', 'submitted')->latest()->get();
             $recheckQuestions = ExamQuestion::with(['course', 'lecturer'])
                 ->whereIn('status', ['generated', 'revision_requested'])->latest()->get();
-            $hasDdps = ExamDocument::where('type', 'DDPS')->exists();
+            $hasDdps = ExamDocument::where('type', 'DDPS')
+                ->where(function ($q) use ($period) {
+                    $q->where('academic_period', $period)
+                      ->orWhereNull('academic_period');
+                })
+                ->exists();
 
             return view('exams.recheck-scc', compact('submittedQuestions', 'recheckQuestions', 'hasDdps'));
         }
