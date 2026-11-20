@@ -1130,12 +1130,29 @@ class PageController extends Controller
 
         $assignment = $assignments->firstWhere('id', (int) $validated['assignment_id']);
         $sections = $this->stripEmpty($this->readSections($request));
+        $svgs = json_decode($validated['formula_svgs'] ?? '', true);
 
+        return $this->renderExamPdf($assignment, $sections, is_array($svgs) ? $svgs : []);
+    }
+
+    public function previewSavedQuestion(ExamQuestion $question)
+    {
+        abort_if($question->status === 'draft', 404);
+
+        $assignment = CoursePicAssignment::with('course')
+            ->where('course_id', $question->course_id)
+            ->where('class_type', $question->class_type)
+            ->firstOrFail();
+
+        return $this->renderExamPdf($assignment, $question->sections());
+    }
+
+    private function renderExamPdf(CoursePicAssignment $assignment, array $sections, array $svgs = [])
+    {
         [$item, $info] = $this->ddpsContextFor($assignment);
         $header = ExamPaperPreview::header($item, $info, $this->campusesFor($item));
 
-        $svgs = json_decode($validated['formula_svgs'] ?? '', true);
-        $paper = ExamPaperPreview::buildPaper($sections, is_array($svgs) ? $svgs : [], Storage::disk('public')->path('question-images'));
+        $paper = ExamPaperPreview::buildPaper($sections, $svgs, Storage::disk('public')->path('question-images'));
         $los = $this->loDescriptionsFor($assignment->course_id, ExamPaperPreview::usedLos($sections));
 
         $html = view('questions.preview', [
@@ -1151,8 +1168,28 @@ class PageController extends Controller
         
         set_error_handler(fn ($no, $msg, $file) => str_contains($file, DIRECTORY_SEPARATOR . 'mpdf' . DIRECTORY_SEPARATOR));
         try {
-            $mpdf = new \Mpdf\Mpdf(['mode' => 'utf-8', 'format' => 'A4', 'default_font' => 'freesans', 'tempDir' => $tempDir]);
+            $cfg = (new \Mpdf\Config\ConfigVariables())->getDefaults();
+            $fontCfg = (new \Mpdf\Config\FontVariables())->getDefaults();
+            $fontDir = storage_path('fonts');
+
+            $extraFonts = [];
+            if (is_file($fontDir . '/times.ttf')){
+                $extraFonts['timesnewroman'] = ['R' => 'times.ttf', 'B' => 'timesbd.ttf', 'I' => 'timesi.ttf', 'BI' => 'timesbi.ttf'];
+            }
+            if (is_file($fontDir . '/BenguiatGotBkBT.ttf')){
+                $extraFonts['benguiatgot'] = ['R' => 'BenguiatGotBkBT.ttf'];
+            }
+
+            $mpdf = new \Mpdf\Mpdf([
+                'mode' => 'utf-8',
+                'format' => 'A4',
+                'default_font' => 'freesans',
+                'tempDir' => $tempDir,
+                'fontDir' => array_merge($cfg['fontDir'], [$fontDir]),
+                'fontdata' => $fontCfg['fontdata'] + $extraFonts,
+            ]);
             $mpdf->SetTitle('Exam preview');
+            ini_set('pcre.backtrack_limit', '10000000');
             $mpdf->WriteHTML($html);
             $pdf = $mpdf->Output('', 'S');
         } finally {

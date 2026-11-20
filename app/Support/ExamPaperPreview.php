@@ -287,8 +287,13 @@ class ExamPaperPreview
             $svg = $svgs[$latex] ?? null;
             $repl = null;
             if (is_array($svg) && self::safeSvg($svg['svg'] ?? '')){
-                $clean = preg_replace('/stroke="currentColor"\s+stroke-width="0"/', 'stroke="none"', $svg['svg']);
-                $clean = str_replace('currentColor', '#000000', $clean);
+            $clean = str_replace(
+                '<g stroke="currentColor" fill="currentColor" stroke-width="0"',
+                '<g stroke="none" fill="#000000"',
+                $svg['svg']
+            );
+            $clean = preg_replace('/<(line|path|polyline|rect|circle)\b([^>]*\sstroke-width="(?!0")[^"]+")/', '<$1 stroke="#000000"$2', $clean);
+            $clean = str_replace('currentColor', '#000000', $clean);
                 $clean = self::centerOnMathAxis($clean);
                 $repl = $doc->createElement('img');
                 $repl->setAttribute('src', 'data:image/svg+xml;base64,' . base64_encode($clean));

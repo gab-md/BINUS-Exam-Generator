@@ -23,6 +23,7 @@
                 <td>{{ $question->lecturer?->name }}</td>
                 <td>
                     <a href="{{ route('questions.show', $question) }}">View</a>
+                    <a href="{{ route('questions.preview.saved', $question) }}" target="_blank">Preview</a>
                 </td>
             </tr>
         @empty
@@ -49,6 +50,7 @@
                 <td>{{ $question->status === 'revision_requested' ? $question->deputy_notes : '-' }}</td>
                 <td>
                     <a href="{{ route('questions.show', $question) }}">View</a>
+                    <a href="{{ route('questions.preview.saved', $question) }}" target="_blank">Preview</a>
                 </td>
             </tr>
         @empty

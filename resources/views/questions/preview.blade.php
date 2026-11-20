@@ -1,10 +1,15 @@
-{{-- Exam paper preview (rendered by mPDF). Layout follows FM-BINUS-AA-FPU-78 V2R7.
-     Keep this file to plain tables + simple CSS: mPDF does not support flexbox/grid. --}}
+{{-- Exam paper preview (rendered by mPDF). --}}
 @php
     use App\Support\ExamPaperPreview as P;
     $box = fn ($on) => P::box((bool) $on);
     $eq = $h['equipment'];
     $spec = $h['spec'];
+
+    $cpl = 20;
+    $courseLines = max(2, (int) ceil(mb_strlen((string) ($h['courseLine'] ?? '')) / $cpl));
+    $deptLines = max(2, (int) ceil(mb_strlen('/ ' . ($h['dept'] ?? '')) / $cpl));
+    $rowH = round(max(7, ($courseLines * 4.6 + 2.4) / 2), 1);
+    $rowDeptH = round(max(7, ($deptLines * 4.6 + 2.4) / 2), 1);
 @endphp
 <!DOCTYPE html>
 <html>
@@ -14,10 +19,10 @@
     @page { margin-top: 19mm; margin-bottom: 26mm; margin-left: 18mm; margin-right: 9mm; margin-header: 12.7mm; margin-footer: 8mm;
             header: html_hdr2; footer: html_ftr; }
     @page :first { header: html_hdr1; }
-    body { font-family: freesans; font-size: 10pt; color: #000; }
-    .serif { font-family: freeserif; }
-    .fm { text-align: right; font-size: 8pt; }
-    h1 { font-size: 14pt; text-align: center; margin: 0 0 4mm 0; }
+    body { font-family: benguiatgot, freesans; font-size: 10pt; color: #000; }
+    .serif { font-family: timesnewroman, freeserif; }
+    .fm { text-align: right; font-size: 8pt; color: #808080; }
+    h1 { font-size: 14pt; text-align: center; margin: 0 0 4mm 0; font-family: timesnewroman, freeserif; }
     table { border-collapse: collapse; }
     table.form { width: 100%; border: 1px solid #000; }
     table.form td { vertical-align: top; padding: 1.2mm 2mm; }
@@ -26,10 +31,10 @@
     .b { font-weight: bold; }
     .bi { font-weight: bold; font-style: italic; }
     .small { font-size: 9pt; }
-    .lbl td { font-family: freeserif; font-size: 10pt; padding: 0.3mm 1mm; }
-    table.ai { width: 100%; border: 1px solid #000; font-family: freeserif; font-size: 7pt; }
+    .lbl td { font-family: timesnewroman, freeserif; font-size: 10pt; padding: 0.3mm 1mm; }
+    table.ai { width: 100%; border: 1px solid #000; font-family: timesnewroman, freeserif; font-size: 7pt; }
     table.ai td, table.ai th { border: 1px solid #000; padding: 0.8mm 1.5mm; text-align: center; vertical-align: middle; }
-    table.ai th { font-weight: bold; }
+    table.ai th { font-weight: bold; background-color: #D9D9D9; }
     table.q { width: 100%; }
     table.q td { vertical-align: top; padding: 0; }
     td.no { width: 8mm; }
@@ -45,15 +50,15 @@
 <htmlpagefooter name="ftr">
     <table style="width:100%"><tr>
         <td style="width:15mm"></td>
-        <td style="width:128mm; border:1px solid #000; padding:1mm 1.5mm; font-style:italic; font-size:9pt;">
+        <td style="width:128mm; border:1px solid #000; padding:1mm 1.5mm; font-style:italic; font-size:9pt; color:#808080;">
             Verified by Department,<br><br>
             @if($verifier){{ $verifier['name'] }}<br>{{ $verifier['date'] }}@else<br><br>@endif
         </td>
-        <td style="text-align:right; vertical-align:bottom; font-family:freeserif; font-size:9pt;">Page {PAGENO} of {nb}</td>
+        <td style="text-align:right; vertical-align:bottom; font-family:timesnewroman,freeserif; font-size:9pt; color:#808080;">Page {PAGENO} of {nb}</td>
     </tr></table>
 </htmlpagefooter>
 
-{{-- ================= PAGE 1: the form ================= --}}
+{{-- Form --}}
 <h1>BINUS University</h1>
 
 <table class="form">
@@ -97,31 +102,32 @@
             <div style="height:5mm"></div><div style="padding-left:2mm">{{ $h['year'] ?? 'YYYY/ YYYY' }}</div>
         </td>
     </tr>
-    {{-- details: left block | right block, as one grid so the rows stay aligned --}}
+    {{-- Details --}}
     <tr>
         <td colspan="2" class="bt" style="padding:0">
             <table style="width:100%" class="lbl">
                 <tr>
-                    <td style="width:33mm; border-top:0">Exam Type*</td><td style="width:4mm">:</td>
+                    <td style="width:33mm; border-top:0; height:{{ $rowDeptH }}mm">Exam Type*</td><td style="width:4mm">:</td>
                     <td style="width:67mm">{!! P::choices(['Onsite', 'Online', 'Take Home'], $h['examType']) !!}</td>
-                    <td style="width:35mm; border-left:1px solid #000; font-family:freesans; padding-left:2mm">Faculty/Dept.</td><td style="width:5mm; font-family:freesans">:</td>
-                    <td style="font-family:freesans">{{ $h['dept'] ? '/ ' . $h['dept'] : '/' }}</td>
+                    <td rowspan="2" style="width:35mm; border-left:1px solid #000; font-family:benguiatgot,freesans; padding-left:2mm">Faculty/Dept.</td>
+                    <td rowspan="2" style="width:5mm; font-family:benguiatgot,freesans">:</td>
+                    <td rowspan="2" style="font-family:benguiatgot,freesans">{{ $h['dept'] ? '/ ' . $h['dept'] : '/' }}</td>
                 </tr>
                 <tr>
-                    <td style="border-top:1px solid #000">AI Use Type*</td><td style="border-top:1px solid #000">:</td>
+                    <td style="border-top:1px solid #000; height:{{ $rowDeptH }}mm">AI Use Type*</td><td style="border-top:1px solid #000">:</td>
                     <td style="border-top:1px solid #000; font-size:9pt">Integrated/Partial/Flexible/Limited/ Independent****</td>
-                    <td colspan="3" style="border-left:1px solid #000"></td>
                 </tr>
+                
                 <tr>
-                    <td style="border-top:1px solid #000">Day/Date**</td><td style="border-top:1px solid #000">:</td>
+                    <td style="border-top:1px solid #000; height:{{ $rowH }}mm">Day/Date**</td><td style="border-top:1px solid #000">:</td>
                     <td style="border-top:1px solid #000">{{ $h['date'] }}</td>
-                    <td style="border-left:1px solid #000; border-top:1px solid #000; font-family:freesans; padding-left:2mm">Code - Course</td><td style="border-top:1px solid #000; font-family:freesans">:</td>
-                    <td style="border-top:1px solid #000; font-family:freesans">{{ $h['courseLine'] }}</td>
+                    <td rowspan="2" style="border-left:1px solid #000; border-top:1px solid #000; font-family:benguiatgot,freesans; padding-left:2mm">Code - Course</td>
+                    <td rowspan="2" style="border-top:1px solid #000; font-family:benguiatgot,freesans">:</td>
+                    <td rowspan="2" style="border-top:1px solid #000; font-family:benguiatgot,freesans">{{ $h['courseLine'] }}</td>
                 </tr>
                 <tr>
-                    <td style="border-top:1px solid #000">Time**</td><td style="border-top:1px solid #000">:</td>
+                    <td style="border-top:1px solid #000; height:{{ $rowH }}mm">Time**</td><td style="border-top:1px solid #000">:</td>
                     <td style="border-top:1px solid #000">{{ $h['time'] }}</td>
-                    <td colspan="3" style="border-left:1px solid #000"></td>
                 </tr>
                 <tr>
                     <td style="border-top:1px solid #000">Exam Specification***</td><td style="border-top:1px solid #000">:</td>
@@ -132,7 +138,7 @@
                             <tr><td colspan="2">{!! $box($spec['open_ebook']) !!} Open E-Book</td></tr>
                         </table>
                     </td>
-                    <td style="border-left:1px solid #000; border-top:1px solid #000; font-family:freesans; padding-left:2mm">Class</td><td style="border-top:1px solid #000; font-family:freesans">:</td>
+                    <td style="border-left:1px solid #000; border-top:1px solid #000; font-family:benguiatgot,freesans; padding-left:2mm">Class</td><td style="border-top:1px solid #000; font-family:benguiatgot,freesans">:</td>
                     <td style="border-top:1px solid #000"></td>
                 </tr>
                 <tr>
@@ -144,8 +150,8 @@
                             <tr><td>{!! $box($eq['dictionary']) !!} Dictionary</td><td>{!! $box($eq['smartphone']) !!} Smartphone</td><td>{!! $box($eq['notes']) !!} Notes: <u>&nbsp;{{ $eq['notes_sheets'] ?? '____' }}&nbsp;</u> sheet</td></tr>
                         </table>
                     </td>
-                    <td colspan="3" style="border-left:1px solid #000; border-top:1px solid #000; padding:0; font-family:freesans">
-                        <table style="width:100%; font-family:freesans; font-size:10pt">
+                    <td colspan="3" style="border-left:1px solid #000; border-top:1px solid #000; padding:0; font-family:benguiatgot,freesans">
+                        <table style="width:100%; font-family:benguiatgot,freesans; font-size:10pt">
                             <tr><td style="width:35mm; padding:1mm 1mm 1mm 2mm">Student ID ***</td><td style="width:5mm">:</td><td></td></tr>
                             <tr><td style="border-top:1px solid #000; padding:1mm 1mm 1mm 2mm">Name ***</td><td style="border-top:1px solid #000">:</td><td style="border-top:1px solid #000"></td></tr>
                             <tr><td style="border-top:1px solid #000; padding:1mm 1mm 1mm 2mm">Signature ***</td><td style="border-top:1px solid #000">:</td><td style="border-top:1px solid #000"></td></tr>
@@ -157,7 +163,7 @@
     </tr>
     <tr>
         <td colspan="2" class="bt" style="padding:0.5mm 2mm">
-            <table style="width:100%; font-style:italic; font-family:freeserif; font-size:9.5pt"><tr>
+            <table style="width:100%; font-style:italic; font-family:timesnewroman,freeserif; font-size:9.5pt"><tr>
                 <td style="width:60%; padding:0">*) Strikethrough the unnecessary items<br>**) For Online Exam, this is the due date</td>
                 <td style="padding:0">***) Only for Onsite Exam<br>****) Onsite Exam Type should be Independent</td>
             </tr></table>
@@ -167,7 +173,7 @@
         <td colspan="2" class="bt" style="padding:0.5mm 2mm 1mm 2mm">
             <div class="serif" style="font-size:8.5pt; margin-bottom:0.5mm">AI Use Type</div>
             <table class="ai">
-                <tr><th style="width:15%">Types</th><th style="width:55%">Descriptions</th><th>Sample Use</th></tr>
+                <tr><th style="width:15%; background-color:#D9D9D9">Types</th><th style="width:55%; background-color:#D9D9D9">Descriptions</th><th style="background-color:#D9D9D9">Sample Use</th></tr>
                 <tr><td>Integrated</td><td>AI use is part of the grading rubric and must be used according to the lecturer’s instructions. The type of AI, usage stages, and assessed aspects must be explicitly stated in the task description. Students may not use AI applications other than those required and must submit a declaration form.</td><td>AI-based final project, e.g., creating prompts, AI ethics evaluation, recommendation systems.</td></tr>
                 <tr><td>Partial</td><td>Students may use AI for up to 50% of the work process, including structure, idea development, or visualization. Usage must follow the course guidelines. Students must submit an AI use declaration form.</td><td>Video production, reflective vlog, exploratory essay, design work, final project.</td></tr>
                 <tr><td>Flexible</td><td>AI use in task creation is not regulated because it does not affect the assessed aspects of the task. If AI is used, students must submit a declaration.</td><td>Oral exams, venture pitching, class discussions, debates.</td></tr>
@@ -184,7 +190,7 @@
     </tr>
 </table>
 
-{{-- ================= PAGE 2+: learning outcomes and questions ================= --}}
+{{-- LO & Exam Questions --}}
 <pagebreak />
 <div style="margin-left:2.7mm">
     <p>Learning Outcome for {{ $courseName }}</p>

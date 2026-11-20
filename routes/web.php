@@ -54,7 +54,8 @@ Route::middleware(['auth', 'password.changed'])->group(function () {
 
     // SCC and Deputy can revise / update exam content
     Route::middleware('role:scc,deputy')->group(function () {
-        Route::get('/questions/{question}/edit', [PageController::class, 'editQuestion'])->whereNumber('question')->name('questions.edit');
+        Route::get('/questions/{question}/preview', [PageController::class, 'previewSavedQuestion'])
+            ->whereNumber('question')->name('questions.preview.saved');
         Route::put('/questions/{question}', [PageController::class, 'updateQuestion'])->whereNumber('question')->name('questions.update');
         Route::get('/exam-recheck', [PageController::class, 'examRecheck'])->name('exam-recheck');
     });
