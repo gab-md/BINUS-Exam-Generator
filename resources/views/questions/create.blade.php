@@ -26,4 +26,6 @@
     @include('questions._fields', ['sections' => old('sections', $sections)])
     @include('questions._buttons', ['mode' => 'create'])
 </form>
+
+@include('questions._preview_script')
 @endsection

@@ -12,6 +12,7 @@ use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use App\Support\ExamPaperPreview;
 
 class PageController extends Controller
 {
@@ -320,18 +321,17 @@ class PageController extends Controller
     {
         $schedule = [];
         $meta = [];
+        $header = [];
 
-        try {
-            if ($ext === 'xlsx' || $ext === 'xls') {
-                if (class_exists(\PhpOffice\PhpSpreadsheet\IOFactory::class)) {
+        try{
+            if ($ext === 'xlsx' || $ext === 'xls'){
+                if (class_exists(\PhpOffice\PhpSpreadsheet\IOFactory::class)){
                     $reader = \PhpOffice\PhpSpreadsheet\IOFactory::createReaderForFile($fullPath);
                     $spreadsheet = $reader->load($fullPath);
-                    
-                    // The sheet should always be called "DDPS"
+
                     $sheet = $spreadsheet->getSheetByName('DDPS');
-                    if (!$sheet) {
-                        // Fallback case-insensitive check
-                        foreach ($spreadsheet->getSheetNames() as $sName) {
+                    if (!$sheet){
+                        foreach ($spreadsheet->getSheetNames() as $sName){
                             if (strtoupper(trim($sName)) === 'DDPS') {
                                 $sheet = $spreadsheet->getSheetByName($sName);
                                 break;
@@ -339,26 +339,37 @@ class PageController extends Controller
                         }
                     }
 
-                    if ($sheet) {
+                    if ($sheet){
                         $highestRow = $sheet->getHighestDataRow();
 
-                        for ($r = 1; $r <= $highestRow; $r++) {
+                        // Title lines at the top
+                        $headerRows = [];
+                        for ($r = 1; $r <= min(15, $highestRow); $r++){
+                            $headerRows[] = array_map(
+                                fn ($c) => trim((string) $sheet->getCell("$c$r")->getValue()),
+                                ['A', 'B', 'C', 'D', 'E', 'F']
+                            );
+                        }
+                        $header = $this->ddpsHeaderInfo($headerRows);
+
+                        for ($r = 1; $r <= $highestRow; $r++){
                             $noVal = trim((string)$sheet->getCell("A$r")->getValue());
-                            
-                            // Check if this row is an exam item row (No is numeric, e.g. 1, 2, 3...)
-                            if (is_numeric($noVal)) {
+
+                            if (is_numeric($noVal)){
                                 $courseCode = trim((string)$sheet->getCell("E$r")->getValue());
                                 $courseName = trim((string)$sheet->getCell("F$r")->getValue());
-                                
-                                if ($courseCode !== '' || $courseName !== '') {
+
+                                if ($courseCode !== '' || $courseName !== ''){
                                     $coordCode = trim((string)$sheet->getCell("H$r")->getValue());
                                     $coordName = trim((string)$sheet->getCell("I$r")->getValue());
                                     $coordinator = trim($coordCode . ($coordCode && $coordName ? ' - ' : '') . $coordName);
 
                                     $classVariant = trim((string)$sheet->getCell("G$r")->getValue());
-                                    if ($classVariant === '') {
+                                    if ($classVariant === ''){
                                         $classVariant = 'Regular';
                                     }
+
+                                    $yn = fn (string $col) => strtoupper(trim((string) $sheet->getCell("$col$r")->getValue())) === 'Y';
 
                                     $schedule[] = [
                                         'no'            => (int) $noVal,
@@ -370,34 +381,48 @@ class PageController extends Controller
                                         'class_variant' => $classVariant,
                                         'coordinator'   => $coordinator ?: '-',
                                         'room_type'     => trim((string)$sheet->getCell("J$r")->getValue()) ?: '-',
+
+                                        'flags' => [
+                                            'onsite' => $yn('K'), 'take_home' => $yn('L'), 'submit_project' => $yn('M'), 'online' => $yn('N'),
+                                            'closed_book' => $yn('O'), 'open_book' => $yn('P'), 'open_ebook' => $yn('Q'), 'oral' => $yn('R'), 'open_notes' => $yn('S'),
+                                            'booklet' => $yn('U'), 'calculator' => $yn('V'), 'dictionary' => $yn('W'),
+                                            'laptop' => $yn('X'), 'tablet' => $yn('Y'), 'smartphone' => $yn('Z'),
+                                        ],
+                                        'notes_sheets'  => trim((string)$sheet->getCell("T$r")->getValue()),
+                                        'drawing_size'  => trim((string)$sheet->getCell("AA$r")->getValue()),
                                     ];
                                 }
                             }
                         }
                     }
                 }
-            } elseif ($ext === 'csv' || $ext === 'txt') {
+            } elseif ($ext === 'csv' || $ext === 'txt'){
                 $lines = file($fullPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
                 $isDdpsSection = false;
+                $headerRows = [];
 
-                foreach ($lines as $line) {
+                foreach ($lines as $line){
                     $row = str_getcsv($line);
                     if (empty($row)) continue;
 
                     $firstCol = trim($row[0] ?? '');
-                    if (str_contains($firstCol, 'DAFTAR DOSEN PEMBUAT SOAL (DDPS)')) {
+                    if (!is_numeric($firstCol) && count($headerRows) < 15){
+                        $headerRows[] = array_map('trim', $row);
+                    }
+                    if (str_contains($firstCol, 'DAFTAR DOSEN PEMBUAT SOAL (DDPS)')){
                         $isDdpsSection = true;
                         continue;
                     }
 
-                    // In CSV/txt, detect when DDPS schedule starts with numeric "No"
-                    if (($isDdpsSection || count($row) >= 9) && is_numeric($firstCol)) {
+                    // Detects when DDPS schedule starts with numeric "No"
+                    if (($isDdpsSection || count($row) >= 9) && is_numeric($firstCol)){
                         $courseCode = trim($row[4] ?? '-');
                         $courseName = trim($row[5] ?? '-');
                         $coordCode = trim($row[7] ?? '');
                         $coordName = trim($row[8] ?? '');
                         $coordinator = trim($coordCode . ($coordCode && $coordName ? ' - ' : '') . $coordName);
                         $classVariant = trim($row[6] ?? '');
+                        $yn = fn (int $i) => strtoupper(trim($row[$i] ?? '')) === 'Y';
 
                         $schedule[] = [
                             'no'            => (int) $firstCol,
@@ -409,15 +434,24 @@ class PageController extends Controller
                             'class_variant' => $classVariant !== '' ? $classVariant : 'Regular',
                             'coordinator'   => $coordinator ?: '-',
                             'room_type'     => trim($row[9] ?? '-'),
+                            'flags' => [
+                                'onsite' => $yn(10), 'take_home' => $yn(11), 'submit_project' => $yn(12), 'online' => $yn(13),
+                                'closed_book' => $yn(14), 'open_book' => $yn(15), 'open_ebook' => $yn(16), 'oral' => $yn(17), 'open_notes' => $yn(18),
+                                'booklet' => $yn(20), 'calculator' => $yn(21), 'dictionary' => $yn(22),
+                                'laptop' => $yn(23), 'tablet' => $yn(24), 'smartphone' => $yn(25),
+                            ],
+                            'notes_sheets'  => trim($row[19] ?? ''),
+                            'drawing_size'  => trim($row[26] ?? ''),
                         ];
                     }
                 }
+                $header = $this->ddpsHeaderInfo($headerRows);
             }
         } catch (\Throwable $e) {
-            // Fallback gracefully
+
         }
 
-        return ['schedule' => $schedule, 'meta' => $meta];
+        return ['schedule' => $schedule, 'meta' => $meta, 'header' => $header];
     }
 
     public function downloadDocument(ExamDocument $document)
@@ -968,6 +1002,167 @@ class PageController extends Controller
         $draft->update(['status' => 'submitted']);
 
         return redirect()->route('questions.index')->with('success', 'Exam questions submitted to SCC.');
+    }
+
+    private function ddpsHeaderInfo(array $rows): array
+    {
+        $patterns = [
+            'academic_period' => '/PERIODE\s+AKADEMIK\s*:?\s*(.*)$/iu',
+            'exam_period'     => '/PERIODE\s+UJIAN\s*:?\s*(.*)$/iu',
+            'gugus'           => '/Gugus\s+Matakuliah\s*:?\s*(.*)$/iu',
+        ];
+        $info = [];
+        foreach ($rows as $cells){
+            foreach ($cells as $i => $cell){
+                foreach ($patterns as $key => $re){
+                    if (isset($info[$key]) || !preg_match($re, (string) $cell, $m)){
+                        continue;
+                    }
+                    $value = trim($m[1]);
+                    if ($value === ''){
+                        foreach (array_slice($cells, $i + 1) as $next){
+                            if (trim((string) $next) !== ''){
+                                $value = trim((string) $next);
+                                break;
+                            }
+                        }
+                    }
+                    if ($value !== ''){
+                        $info[$key] = $value;
+                    }
+                }
+            }
+        }
+
+        return $info;
+    }
+
+    private function ddpsContextFor(CoursePicAssignment $assignment): array
+    {
+        $doc = ExamDocument::where('type', 'DDPS')->latest('id')->first();
+        if (!$doc || !Storage::exists($doc->file_path)){
+            return [null, []];
+        }
+        $ext = strtolower(pathinfo($doc->original_name, PATHINFO_EXTENSION));
+        $parsed = $this->parseDdpsFile(Storage::path($doc->file_path), $ext);
+        $info = $parsed['header'] ?? [];
+
+        $name = strtolower(trim($assignment->course->name ?? ''));
+        $items = array_values(array_filter($parsed['schedule'] ?? [], function ($it) use ($name){
+            $n = strtolower(trim($it['course_name'] ?? ''));
+
+            return $n !== '' && ($n === $name || str_contains($name, $n));
+        }));
+
+        $hasMultiple = count($items) > 1;
+        $regular = 0;
+        $global = 0;
+        foreach ($items as $it){
+            if (str_contains(strtolower($it['class_variant'] ?? ''), 'global')){
+                $global++;
+                $type = $global === 1 ? 'global' : 'global_variant_' . $global;
+            } else{
+                $regular++;
+                $type = $hasMultiple ? 'variant_' . $regular : 'regular';
+            }
+            if ($type === $assignment->class_type){
+                return [$it, $info];
+            }
+        }
+
+        return [null, $info];
+    }
+
+    private function campusesFor(?array $item): array
+    {
+        if (!$item || !class_exists(\PhpOffice\PhpSpreadsheet\IOFactory::class)){
+            return [];
+        }
+        $docs = ExamDocument::whereIn('type', ['DDPS', 'EXAM_SCHEDULE'])->latest('id')->get()->unique('type');
+        foreach ($docs as $doc){
+            try {
+                if (!Storage::exists($doc->file_path) || !in_array(strtolower(pathinfo($doc->original_name, PATHINFO_EXTENSION)), ['xlsx', 'xls'], true)){
+                    continue;
+                }
+                $path = Storage::path($doc->file_path);
+                $reader = \PhpOffice\PhpSpreadsheet\IOFactory::createReaderForFile($path);
+                $reader->setReadDataOnly(true);
+                $sheetName = collect($reader->listWorksheetNames($path))->first(fn ($n) => preg_match('/jadwal\s+ujian/i', $n));
+                if (!$sheetName){
+                    continue;
+                }
+                $reader->setLoadSheetsOnly([$sheetName]);
+                $rows = $reader->load($path)->getSheetByName($sheetName)->toArray(null, false, false, false);
+
+                return ExamPaperPreview::campusesFromRows($rows, $item['course_code'] ?? '', $item['exam_date'] ?? '', $item['time_shift'] ?? '');
+            } catch (\Throwable $e){
+                continue;
+            }
+        }
+
+        return [];
+    }
+
+    private function loDescriptionsFor(int $courseId, array $used): array
+    {
+        $descriptions = [];
+        $co = ExamDocument::where('type', 'CO')->where('course_id', $courseId)->latest('id')->first();
+        if ($co && Storage::exists($co->file_path)){
+            $text = ExamPaperPreview::textFromFile(Storage::path($co->file_path), pathinfo($co->original_name, PATHINFO_EXTENSION));
+            $descriptions = ExamPaperPreview::loDescriptions($text);
+        }
+
+        $out = [];
+        foreach ($used as $no){
+            $out[$no] = $descriptions[$no] ?? null;
+        }
+
+        return $out;
+    }
+
+    public function previewQuestion(Request $request)
+    {
+        $assignments = $this->myAssignments();
+        $validated = $request->validate(array_merge([
+            'assignment_id' => ['required', 'integer', Rule::in($assignments->pluck('id')->all())],
+            'formula_svgs' => ['nullable', 'string', 'max:3000000'],
+        ], $this->contentRules()));
+
+        $assignment = $assignments->firstWhere('id', (int) $validated['assignment_id']);
+        $sections = $this->stripEmpty($this->readSections($request));
+
+        [$item, $info] = $this->ddpsContextFor($assignment);
+        $header = ExamPaperPreview::header($item, $info, $this->campusesFor($item));
+
+        $svgs = json_decode($validated['formula_svgs'] ?? '', true);
+        $paper = ExamPaperPreview::buildPaper($sections, is_array($svgs) ? $svgs : [], Storage::disk('public')->path('question-images'));
+        $los = $this->loDescriptionsFor($assignment->course_id, ExamPaperPreview::usedLos($sections));
+
+        $html = view('questions.preview', [
+            'h' => $header,
+            'paper' => $paper,
+            'los' => $los,
+            'courseName' => $assignment->course->name ?? '',
+            'verifier' => null,
+        ])->render();
+
+        $tempDir = storage_path('app/mpdf');
+        \Illuminate\Support\Facades\File::ensureDirectoryExists($tempDir);
+        
+        set_error_handler(fn ($no, $msg, $file) => str_contains($file, DIRECTORY_SEPARATOR . 'mpdf' . DIRECTORY_SEPARATOR));
+        try {
+            $mpdf = new \Mpdf\Mpdf(['mode' => 'utf-8', 'format' => 'A4', 'default_font' => 'freesans', 'tempDir' => $tempDir]);
+            $mpdf->SetTitle('Exam preview');
+            $mpdf->WriteHTML($html);
+            $pdf = $mpdf->Output('', 'S');
+        } finally {
+            restore_error_handler();
+        }
+
+        return response($pdf, 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="exam-preview.pdf"',
+        ]);
     }
 
     private function myAssignments()
