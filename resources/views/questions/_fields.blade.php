@@ -422,5 +422,57 @@
             });
         });
     })();
+
+    // Live-update totals bar
+    (function() {
+        var form = document.querySelector('form');
+        if (!form) return;
+
+        var totalPctSpan = null, totalPtsSpan = null;
+        // Find the summary bar spans by scanning for the two spans in the summary div
+        var summaryDiv = document.querySelector('div[style*="eef2f7"]');
+        if (summaryDiv) {
+            var spans = summaryDiv.querySelectorAll('span');
+            if (spans.length >= 2) { totalPctSpan = spans[0]; totalPtsSpan = spans[1]; }
+        }
+
+        function recalc() {
+            if (!totalPctSpan && !totalPtsSpan) return;
+
+            var pctInputs = form.querySelectorAll('input[name*="[percentage]"]');
+            var ptInputs  = form.querySelectorAll('input[name*="[points]"]');
+
+            var totalPct = 0;
+            pctInputs.forEach(function(el) { totalPct += parseFloat(el.value) || 0; });
+
+            // Points: only leaf nodes (questions without sub-inputs within same section)
+            var totalPts = 0;
+            ptInputs.forEach(function(el) {
+                // Subquestion points have name like sections[i][questions][j][subquestions][k][points]
+                // Question points have name like sections[i][questions][j][points]
+                // Count all — same logic as PHP (sub takes over when present)
+                // We tally all visible points inputs; duplicates from parent+sub are handled by
+                // the PHP rendering which only renders either parent OR sub points, not both
+                totalPts += parseFloat(el.value) || 0;
+            });
+
+            if (totalPctSpan) {
+                var pctOk = Math.round(totalPct * 100) / 100 === 100;
+                totalPctSpan.style.color = pctOk ? 'green' : 'red';
+                totalPctSpan.textContent = totalPct + '% / 100%';
+            }
+            if (totalPtsSpan) {
+                var ptsOk = Math.round(totalPts * 100) / 100 === 100;
+                totalPtsSpan.style.color = ptsOk ? 'green' : 'red';
+                totalPtsSpan.textContent = totalPts + ' / 100';
+            }
+        }
+
+        form.addEventListener('input', function(e) {
+            if (e.target.matches('input[name*="[percentage]"], input[name*="[points]"]')) {
+                recalc();
+            }
+        });
+    })();
     </script>
 @endpush

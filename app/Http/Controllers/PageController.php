@@ -147,26 +147,6 @@ class PageController extends Controller
                   ->orWhereNull('academic_period');
             })->exists();
 
-        // Delete any existing document of the same type (and same course if applicable) in this period
-        // so that new uploads overwrite the previous one
-        $existingDocumentsQuery = ExamDocument::where('type', $validated['type'])
-            ->where(function ($q) use ($period) {
-                $q->where('academic_period', $period)
-                  ->orWhereNull('academic_period');
-            });
-
-        if ($validated['type'] === 'CO') {
-            $existingDocumentsQuery->where('course_id', $courseId);
-        }
-
-        $existingDocuments = $existingDocumentsQuery->get();
-        foreach ($existingDocuments as $existingDoc) {
-            if ($existingDoc->file_path && Storage::exists($existingDoc->file_path)) {
-                Storage::delete($existingDoc->file_path);
-            }
-            $existingDoc->delete();
-        }
-
         ExamDocument::create([
             'type' => $validated['type'],
             'academic_period' => $period,
