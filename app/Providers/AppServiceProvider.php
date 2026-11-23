@@ -16,8 +16,9 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        // When running "php artisan serve", wipe existing session files so restarting the server
-        // immediately resets all active sessions and requires logging in again.
+        // When running "php artisan serve", touch a marker file and wipe session files
+        // so that whenever the server restarts, all active sessions and remember-me tokens are reset
+        // and users are forced to log in again.
         if ($this->app->runningInConsole()) {
             $argv = $_SERVER['argv'] ?? [];
             if (in_array('serve', $argv, true)) {
@@ -29,6 +30,7 @@ class AppServiceProvider extends ServiceProvider
                         }
                     }
                 }
+                @file_put_contents(storage_path('framework/server_started_at'), (string) time());
             }
         }
 

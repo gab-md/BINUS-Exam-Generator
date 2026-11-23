@@ -25,7 +25,7 @@
                 <td>
                     <a href="{{ route('copy-center.show', $job) }}">View</a>
                     @if($job->examQuestion)
-                        | <a href="{{ route('questions.preview.saved', $job->examQuestion) }}" target="_blank">Preview PDF</a>
+                        | <a href="{{ route('questions.preview.saved', $job->examQuestion) }}" target="_blank">Preview</a>
                     @endif
                 </td>
             </tr>

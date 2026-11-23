@@ -425,7 +425,7 @@
 
     // Live-update totals bar
     (function() {
-        var form = document.querySelector('form');
+        var form = document.querySelector('form[action*="questions"]') || (document.querySelectorAll('form').length ? document.querySelectorAll('form')[document.querySelectorAll('form').length - 1] : null);
         if (!form) return;
 
         var totalPctSpan = null, totalPtsSpan = null;
@@ -468,11 +468,49 @@
             }
         }
 
+        // Run once on load to ensure spans reflect current inputs in the correct form
+        recalc();
+
         form.addEventListener('input', function(e) {
             if (e.target.matches('input[name*="[percentage]"], input[name*="[points]"]')) {
                 recalc();
             }
         });
+
+        // Global confirmation handler before submitting to SCC or saving changes
+        window.confirmSubmitExam = function(btn) {
+            var targetForm = btn.closest('form') || form;
+            var pctInputs = targetForm.querySelectorAll('input[name*="[percentage]"]');
+            var ptInputs  = targetForm.querySelectorAll('input[name*="[points]"]');
+
+            var totalPct = 0;
+            pctInputs.forEach(function(el) { totalPct += parseFloat(el.value) || 0; });
+
+            var totalPts = 0;
+            ptInputs.forEach(function(el) { totalPts += parseFloat(el.value) || 0; });
+
+            var roundedPct = Math.round(totalPct * 100) / 100;
+            var roundedPts = Math.round(totalPts * 100) / 100;
+
+            var errors = [];
+            if (roundedPts !== 100) {
+                errors.push('• Total Question Points is ' + totalPts + ' / 100 (must be exactly 100).');
+            }
+            if (roundedPct !== 100) {
+                errors.push('• Total Section Percentage is ' + totalPct + '% / 100% (must be exactly 100%).');
+            }
+
+            if (errors.length > 0) {
+                alert("⚠️ CANNOT SUBMIT EXAM:\n\n" + errors.join("\n") + "\n\nPlease fix the points/percentages before submitting to SCC.");
+                return false;
+            }
+
+            var promptMsg = (btn.value === 'submit' && btn.innerText.includes('SCC'))
+                ? 'Are you sure you want to submit these exam questions to SCC?'
+                : 'Are you sure you want to save changes to this exam?';
+
+            return confirm(promptMsg);
+        };
     })();
     </script>
 @endpush
