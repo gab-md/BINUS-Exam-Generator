@@ -385,8 +385,14 @@ class ExamPaperPreview
         }
         if ($tag === 'img'){
             $keep['src'] = $el->getAttribute('src');
-            $keep['style'] = $el->getAttribute('style') ?: '';
-            $keep['style'] .= ';max-width:100%';
+            $styleVal = $el->getAttribute('style') ?: '';
+            if ($el->hasAttribute('width')) {
+                $keep['width'] = $el->getAttribute('width');
+            }
+            if ($el->hasAttribute('height')) {
+                $keep['height'] = $el->getAttribute('height');
+            }
+            $keep['style'] = $styleVal . ($styleVal ? ';' : '') . 'max-width:100%';
         }
 
         $style = [];
@@ -451,12 +457,24 @@ class ExamPaperPreview
             return $src;
         }
         $path = parse_url($src, PHP_URL_PATH) ?: '';
-        if (!$imageDir || !preg_match('#^/storage/question-images/([A-Za-z0-9._-]+)$#', $path, $m)){
+        // Match /storage/question-images/... or storage/question-images/...
+        if (!preg_match('#(?:^|/)storage/question-images/([A-Za-z0-9._-]+)$#', $path, $m)){
             return null;
         }
-        $file = rtrim($imageDir, '/\\') . DIRECTORY_SEPARATOR . $m[1];
+        $filename = $m[1];
+        $file = null;
+        if ($imageDir && is_file(rtrim($imageDir, '/\\') . DIRECTORY_SEPARATOR . $filename)) {
+            $file = rtrim($imageDir, '/\\') . DIRECTORY_SEPARATOR . $filename;
+        } elseif (\Illuminate\Support\Facades\Storage::disk('public')->exists('question-images/' . $filename)) {
+            $file = \Illuminate\Support\Facades\Storage::disk('public')->path('question-images/' . $filename);
+        }
+
+        if (!$file || !is_file($file)) {
+            return null;
+        }
+
         $mime = ['jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'gif' => 'image/gif', 'webp' => 'image/webp'][strtolower(pathinfo($file, PATHINFO_EXTENSION))] ?? null;
-        if (!$mime || !is_file($file)){
+        if (!$mime){
             return null;
         }
 

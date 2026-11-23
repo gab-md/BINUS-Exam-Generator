@@ -52,10 +52,12 @@ Route::middleware(['auth', 'password.changed'])->group(function () {
     // View one exam (lecturer: own exams; SCC/Deputy: everything submitted)
     Route::get('/questions/{question}', [PageController::class, 'showQuestion'])->whereNumber('question')->name('questions.show');
 
+    // Preview saved exam (lecturer for own exam, SCC/Deputy for all)
+    Route::get('/questions/{question}/preview', [PageController::class, 'previewSavedQuestion'])
+        ->whereNumber('question')->name('questions.preview.saved');
+
     // SCC and Deputy can revise / update exam content
     Route::middleware('role:scc,deputy')->group(function () {
-        Route::get('/questions/{question}/preview', [PageController::class, 'previewSavedQuestion'])
-            ->whereNumber('question')->name('questions.preview.saved');
         Route::put('/questions/{question}', [PageController::class, 'updateQuestion'])->whereNumber('question')->name('questions.update');
         Route::get('/exam-recheck', [PageController::class, 'examRecheck'])->name('exam-recheck');
     });

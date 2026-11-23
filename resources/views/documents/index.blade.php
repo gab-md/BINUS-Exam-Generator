@@ -81,7 +81,9 @@
                     <div class="icon-row">
                         {{-- Upload history popup --}}
                         <button type="button" class="icon-btn" title="Upload history" aria-label="Upload history" onclick="openHistory('{{ $groupKey }}')">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <circle cx="6" cy="18" r="4"/><circle cx="18" cy="18" r="4"/><path d="M10 18h4"/><path d="M7.5 14.5 10 3h4l2.5 11.5"/>
+                            </svg>
                         </button>
 
                         {{-- View: DDPS and CO open extracted view in the same tab, other types open in a new tab --}}

@@ -90,26 +90,25 @@
                     <textarea class="rich-editor" id="s{{ $i }}_q{{ $j }}_text" name="sections[{{ $i }}][questions][{{ $j }}][question]" rows="3" cols="70" placeholder="Type question directly here...">{{ $q['question'] ?? '' }}</textarea>
                 </p>
 
-                @if(!$hasSubqs)
-                    <div style="margin-bottom: 10px; padding: 8px; background: #fff; border: 1px solid #e2e8f0; border-radius: 4px;">
-                        <p style="margin: 5px 0;">
-                            <label for="s{{ $i }}_q{{ $j }}_points"><strong>Points:</strong></label>
-                            <input type="number" id="s{{ $i }}_q{{ $j }}_points" name="sections[{{ $i }}][questions][{{ $j }}][points]" value="{{ $q['points'] ?? 0 }}" min="0" max="100" step="any" style="width: 80px;">
-                        </p>
+                <div style="margin-bottom: 10px; padding: 8px; background: #fff; border: 1px solid #e2e8f0; border-radius: 4px;">
+                    <p style="margin: 5px 0;">
+                        <label for="s{{ $i }}_q{{ $j }}_points"><strong>Points:</strong></label>
+                        <input type="number" id="s{{ $i }}_q{{ $j }}_points" name="sections[{{ $i }}][questions][{{ $j }}][points]" value="{{ $q['points'] ?? 0 }}" min="0" max="100" step="any" style="width: 80px;">
+                        @if($hasSubqs)
+                            <small style="color: #666; margin-left: 8px;">(Subquestions are present; points can also be set directly on subquestions below)</small>
+                        @endif
+                    </p>
 
-                        <p style="margin: 5px 0;">
-                            <strong>Question LO:</strong><br>
-                            @foreach(['LO1', 'LO2', 'LO3', 'LO4'] as $loOpt)
-                                <label style="margin-right: 15px; display: inline-block;">
-                                    <input type="checkbox" name="sections[{{ $i }}][questions][{{ $j }}][lo][]" value="{{ $loOpt }}" @checked(in_array($loOpt, $qLo))>
-                                    {{ $loOpt }}
-                                </label>
-                            @endforeach
-                        </p>
-                    </div>
-                @else
-                    <input type="hidden" name="sections[{{ $i }}][questions][{{ $j }}][points]" value="0">
-                @endif
+                    <p style="margin: 5px 0;">
+                        <strong>Question LO:</strong><br>
+                        @foreach(['LO1', 'LO2', 'LO3', 'LO4'] as $loOpt)
+                            <label style="margin-right: 15px; display: inline-block;">
+                                <input type="checkbox" name="sections[{{ $i }}][questions][{{ $j }}][lo][]" value="{{ $loOpt }}" @checked(in_array($loOpt, $qLo))>
+                                {{ $loOpt }}
+                            </label>
+                        @endforeach
+                    </p>
+                </div>
 
                 {{-- Subquestions block --}}
                 <div style="margin-left: 20px; margin-top: 10px;">
@@ -178,7 +177,41 @@
     <link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/mathquill/0.10.1/mathquill.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/mathquill4quill/mathquill4quill.css" rel="stylesheet">
-    <style>.ql-editor img { max-width: 100%; height: auto; }</style>
+    <style>
+        .ql-editor img { max-width: 100%; cursor: pointer; }
+        .img-resize-bubble {
+            position: absolute;
+            background: #2d3748;
+            color: #fff;
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            z-index: 1000;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.2);
+        }
+        .img-resize-bubble button {
+            background: #4a5568;
+            color: #fff;
+            border: 1px solid #718096;
+            padding: 2px 6px;
+            border-radius: 3px;
+            cursor: pointer;
+            font-size: 11px;
+        }
+        .img-resize-bubble button:hover {
+            background: #2b6cb0;
+        }
+        .img-resize-bubble input[type="number"] {
+            width: 50px;
+            padding: 2px 4px;
+            font-size: 11px;
+            border-radius: 3px;
+            border: 1px solid #718096;
+        }
+    </style>
 @endpush
 
 @push('scripts')
@@ -320,6 +353,64 @@
             if (textarea.value.trim() !== ''){
                 quill.clipboard.dangerouslyPasteHTML(textarea.value, 'silent');
             }
+
+            // Image click resize bubble
+            let activeBubble = null;
+            quill.root.addEventListener('click', function (e){
+                if (e.target && e.target.tagName === 'IMG'){
+                    const img = e.target;
+                    if (activeBubble) activeBubble.remove();
+
+                    const bubble = document.createElement('div');
+                    bubble.className = 'img-resize-bubble';
+                    bubble.innerHTML = `
+                        <span>Size:</span>
+                        <button type="button" data-w="150">Small</button>
+                        <button type="button" data-w="300">Medium</button>
+                        <button type="button" data-w="500">Large</button>
+                        <button type="button" data-w="100%">Full</button>
+                        <span>Width:</span>
+                        <input type="number" min="50" max="1000" value="${img.clientWidth || 300}">px
+                        <button type="button" data-close="1" style="background:#e53e3e;border-color:#c53030;">✕</button>
+                    `;
+                    document.body.appendChild(bubble);
+                    activeBubble = bubble;
+
+                    const rect = img.getBoundingClientRect();
+                    bubble.style.top = (window.scrollY + rect.top - 36) + 'px';
+                    bubble.style.left = (window.scrollX + rect.left) + 'px';
+
+                    bubble.addEventListener('click', function (be){
+                        const wBtn = be.target.closest('button[data-w]');
+                        if (wBtn){
+                            const val = wBtn.getAttribute('data-w');
+                            if (val === '100%'){
+                                img.style.width = '100%';
+                                img.setAttribute('width', '100%');
+                            } else {
+                                img.style.width = val + 'px';
+                                img.setAttribute('width', val);
+                            }
+                            bubble.querySelector('input').value = img.clientWidth;
+                        }
+                        if (be.target.closest('button[data-close]')){
+                            bubble.remove();
+                            activeBubble = null;
+                        }
+                    });
+
+                    const numInput = bubble.querySelector('input');
+                    numInput.addEventListener('input', function (){
+                        if (this.value > 0){
+                            img.style.width = this.value + 'px';
+                            img.setAttribute('width', this.value);
+                        }
+                    });
+                } else if (activeBubble && !e.target.closest('.img-resize-bubble')) {
+                    activeBubble.remove();
+                    activeBubble = null;
+                }
+            });
 
             editors.push({ quill: quill, textarea: textarea });
         });

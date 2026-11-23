@@ -36,7 +36,7 @@
                     @if($question->status === 'draft')
                         <a href="{{ route('questions.create', ['draft' => $question->id]) }}">Continue draft</a>
                     @else
-                        <a href="{{ route('questions.show', $question) }}">View</a>
+                        <a href="{{ route('questions.preview.saved', $question) }}" target="_blank">Preview</a>
                     @endif
                 </td>
             </tr>

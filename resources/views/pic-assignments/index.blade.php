@@ -54,6 +54,7 @@
                                 <input type="hidden" name="course_id" value="{{ $course->id }}">
                                 <input type="hidden" name="class_type" value="{{ $assignment->class_type }}">
                                 <select name="lecturer_id" required aria-label="PIC for {{ $assignment->label() }}">
+                                    <option value="" disabled @selected(!$assignment->lecturer_id)>-- Select Lecturer --</option>
                                     @php
                                         $availableLecturers = $course->lecturers->isNotEmpty() ? $course->lecturers : $allLecturers;
                                     @endphp
@@ -90,6 +91,7 @@
                             <input type="hidden" name="course_id" value="{{ $course->id }}">
                             <input type="hidden" name="class_type" value="regular">
                             <select name="lecturer_id" required aria-label="PIC for {{ $course->name }}">
+                                <option value="" disabled selected>-- Select Lecturer --</option>
                                 @php
                                     $availableLecturers = $course->lecturers->isNotEmpty() ? $course->lecturers : $allLecturers;
                                 @endphp

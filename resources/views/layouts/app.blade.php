@@ -65,6 +65,9 @@
     @if(session('success'))
         <p role="status"><strong>{{ session('success') }}</strong></p>
     @endif
+    @if(session('status'))
+        <p role="status"><strong>{{ session('status') }}</strong></p>
+    @endif
     @if(session('error'))
         <p role="alert"><strong>{{ session('error') }}</strong></p>
     @endif

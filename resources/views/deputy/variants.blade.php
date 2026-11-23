@@ -44,7 +44,7 @@
                         <td>{{ $assignment->label() }}</td>
                         <td>{{ $assignment->lecturer?->name ?? 'Not assigned yet' }}</td>
                         <td>
-                            @if($loop->first)
+                            @if($assignment->class_type === 'regular')
                                 <button type="button" onclick="promptAddVariant({{ $course->id }}, '{{ addslashes($course->name) }}')">
                                     + Add Variant
                                 </button>

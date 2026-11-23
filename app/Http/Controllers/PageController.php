@@ -147,6 +147,26 @@ class PageController extends Controller
                   ->orWhereNull('academic_period');
             })->exists();
 
+        // Delete any existing document of the same type (and same course if applicable) in this period
+        // so that new uploads overwrite the previous one
+        $existingDocumentsQuery = ExamDocument::where('type', $validated['type'])
+            ->where(function ($q) use ($period) {
+                $q->where('academic_period', $period)
+                  ->orWhereNull('academic_period');
+            });
+
+        if ($validated['type'] === 'CO') {
+            $existingDocumentsQuery->where('course_id', $courseId);
+        }
+
+        $existingDocuments = $existingDocumentsQuery->get();
+        foreach ($existingDocuments as $existingDoc) {
+            if ($existingDoc->file_path && Storage::exists($existingDoc->file_path)) {
+                Storage::delete($existingDoc->file_path);
+            }
+            $existingDoc->delete();
+        }
+
         ExamDocument::create([
             'type' => $validated['type'],
             'academic_period' => $period,
@@ -681,10 +701,12 @@ class PageController extends Controller
         $assignmentsByCourse = $assignments->groupBy('course_id');
 
         $multiPics = $assignments
+            ->filter(fn($a) => !empty($a->lecturer_id))
             ->groupBy('lecturer_id')
             ->filter(fn($group) => $group->pluck('course_id')->unique()->count() >= self::MAX_PIC_PER_LECTURER);
 
         $lecturerLoad = $assignments
+            ->filter(fn($a) => !empty($a->lecturer_id))
             ->groupBy('lecturer_id')
             ->map(fn($group) => $group->pluck('course_id')->unique()->count());
 
@@ -804,10 +826,12 @@ class PageController extends Controller
         $assignmentsByCourse = $assignments->groupBy('course_id');
 
         $multiPics = $assignments
+            ->filter(fn($a) => !empty($a->lecturer_id))
             ->groupBy('lecturer_id')
             ->filter(fn($group) => $group->pluck('course_id')->unique()->count() >= self::MAX_PIC_PER_LECTURER);
 
         $lecturerLoad = $assignments
+            ->filter(fn($a) => !empty($a->lecturer_id))
             ->groupBy('lecturer_id')
             ->map(fn($group) => $group->pluck('course_id')->unique()->count());
 
@@ -845,6 +869,8 @@ class PageController extends Controller
         if (CoursePicAssignment::where('course_id', $courseId)->where('class_type', $classType)->exists()) {
             return redirect()->route('deputy.variants')->with('status', 'Variant ' . ucwords(str_replace('_', ' ', $classType)) . ' already exists for this course.');
         }
+
+        $course = Course::findOrFail($courseId);
 
         CoursePicAssignment::create([
             'course_id' => $courseId,
@@ -1138,6 +1164,11 @@ class PageController extends Controller
     public function previewSavedQuestion(ExamQuestion $question)
     {
         abort_if($question->status === 'draft', 404);
+
+        $user = auth()->user();
+        if ($user->isLecturer() && $question->lecturer_id !== $user->id) {
+            abort(403, 'Unauthorized to view preview for this exam.');
+        }
 
         $assignment = CoursePicAssignment::with('course')
             ->where('course_id', $question->course_id)
@@ -1626,8 +1657,9 @@ class PageController extends Controller
                 }
 
                 if ($hasSubqs) {
-                    // Points and LO can be on subquestions
+                    // Points and LO can be on subquestions (or on question if subquestions don't define points)
                     $subqPointsTotal = 0;
+                    $allSubqsHavePoints = true;
                     foreach ($q['subquestions'] as $k => $sq) {
                         $sqNum = chr(97 + $k); // a, b, c...
                         $sqPoints = (float) ($sq['points'] ?? 0);
@@ -1636,14 +1668,22 @@ class PageController extends Controller
                         if ($sq['text'] === '') {
                             $errors[] = "Subquestion {$n}.{$m}.{$sqNum} text cannot be empty.";
                         }
-                        if (empty($sq['lo'])) {
+                        if ($sqPoints <= 0) {
+                            $allSubqsHavePoints = false;
+                        }
+                        if (empty($sq['lo']) && empty($q['lo'])) {
                             $errors[] = "Subquestion {$n}.{$m}.{$sqNum} needs at least one Learning Outcome (LO) selected.";
                         }
-                        if ($sqPoints <= 0) {
-                            $errors[] = "Subquestion {$n}.{$m}.{$sqNum} points must be greater than 0.";
-                        }
                     }
-                    $totalPoints += $subqPointsTotal;
+
+                    $qPoints = (float) ($q['points'] ?? 0);
+                    if ($subqPointsTotal > 0) {
+                        $totalPoints += $subqPointsTotal;
+                    } elseif ($qPoints > 0) {
+                        $totalPoints += $qPoints;
+                    } else {
+                        $errors[] = "Question {$n}.{$m} or its subquestions must have points greater than 0.";
+                    }
                 } else {
                     $qPoints = (float) ($q['points'] ?? 0);
                     $totalPoints += $qPoints;
