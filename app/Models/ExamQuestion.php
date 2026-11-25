@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 class ExamQuestion extends Model
 {
     protected $fillable = [
-        'title', 'course_id', 'class_type', 'lecturer_id', 'content', 'status',
+        'title', 'course_id', 'class_type', 'academic_period', 'lecturer_id', 'content', 'status',
         'deputy_notes', 'approved_at', 'finalized_at',
     ];
 

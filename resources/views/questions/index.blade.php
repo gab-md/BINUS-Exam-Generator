@@ -7,7 +7,7 @@
 
 <h3>Your PIC assignments</h3>
 <ul>
-    @foreach($assignments as $assignment)
+    @forelse($assignments as $assignment)
         @php($key = $assignment->course_id . '-' . $assignment->class_type)
         @if(in_array($key, $finalizedCourseKeys, true))
             <li>
@@ -20,7 +20,9 @@
                 <a href="{{ route('questions.create', ['assignment' => $assignment->id]) }}">Fill in exam questions</a>
             </li>
         @endif
-    @endforeach
+    @empty
+        <li>No PIC assignments for this academic period yet.</li>
+    @endforelse
 </ul>
 
 <h3>Your exams</h3>

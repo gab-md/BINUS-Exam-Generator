@@ -42,19 +42,6 @@ class AppServiceProvider extends ServiceProvider
             $notifications = collect();
             $multiPics = collect();
 
-            if ($ready && $user->role === 'lecturer') {
-                $notifications = LecturerNotification::where('user_id', $user->id)
-                    ->whereNull('read_at')->latest()->get();
-            }
-
-            if ($ready && $user->role === 'scc') {
-                // Lecturers who are PIC for 2 or more course classes.
-                $multiPics = CoursePicAssignment::with(['lecturer', 'course'])
-                    ->orderBy('course_id')->orderBy('class_type')->get()
-                    ->groupBy('lecturer_id')
-                    ->filter(fn ($items) => $items->count() >= 2);
-            }
-
             // Hitung periode tahun pelajaran berdasarkan server date time:
             // Bulan 3 - 8 : Genap (Tahun Ajaran: [Year-1]/[Year])
             // Bulan 9 - 2 : Ganjil (Jika bulan 9-12: [Year]/[Year+1], jika bulan 1-2: [Year-1]/[Year])
@@ -85,6 +72,21 @@ class AppServiceProvider extends ServiceProvider
             // Simpan pilihan periode jika dikirim via query string / session
             $selectedPeriod = request('academic_period', session('academic_period', $currentPeriodValue));
             session(['academic_period' => $selectedPeriod]);
+
+            if ($ready && $user->role === 'lecturer') {
+                $notifications = LecturerNotification::where('user_id', $user->id)
+                    ->whereNull('read_at')->latest()->get();
+            }
+
+            if ($ready && $user->role === 'scc') {
+                // Lecturers who are PIC for 2 or more course classes in the selected period.
+                $multiPics = CoursePicAssignment::with(['lecturer', 'course'])
+                    ->where('academic_period', $selectedPeriod)
+                    ->whereNotNull('lecturer_id')
+                    ->orderBy('course_id')->orderBy('class_type')->get()
+                    ->groupBy('lecturer_id')
+                    ->filter(fn ($items) => $items->count() >= 2);
+            }
 
             $view->with(compact('notifications', 'multiPics', 'academicPeriods', 'selectedPeriod', 'currentPeriodValue'));
         });

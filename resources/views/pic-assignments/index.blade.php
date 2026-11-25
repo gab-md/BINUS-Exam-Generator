@@ -54,21 +54,24 @@
                                 <input type="hidden" name="course_id" value="{{ $course->id }}">
                                 <input type="hidden" name="class_type" value="{{ $assignment->class_type }}">
                                 <select name="lecturer_id" required aria-label="PIC for {{ $assignment->label() }}">
-                                    <option value="" disabled @selected(!$assignment->lecturer_id)>-- Select Lecturer --</option>
+                                    <option value="" disabled @selected(!$assignment->lecturer)>-- Select Lecturer --</option>
                                     @php
                                         $availableLecturers = $course->lecturers->isNotEmpty() ? $course->lecturers : $allLecturers;
+                                        if ($assignment->lecturer && !$availableLecturers->contains('id', $assignment->lecturer->id)) {
+                                            $availableLecturers = $availableLecturers->push($assignment->lecturer);
+                                        }
                                     @endphp
                                     @foreach($availableLecturers as $lecturer)
-                                        <option value="{{ $lecturer->id }}" @selected($assignment->lecturer_id === $lecturer->id)>
+                                        <option value="{{ $lecturer->id }}" @selected((int) $assignment->lecturer_id === (int) $lecturer->id)>
                                             {{ $lecturer->name }} ({{ $lecturer->email }})
                                         </option>
                                     @endforeach
                                 </select>
-                                <button type="submit">Change PIC</button>
+                                <button type="submit">{{ $assignment->lecturer ? 'Change PIC' : 'Assign PIC' }}</button>
                             </form>
                         </td>
                         <td>
-                            @if($assignment->lecturer_id)
+                            @if($assignment->lecturer)
                                 <form method="POST" action="{{ route('pic-assignments.destroy', $assignment) }}" onsubmit="return confirm('Are you sure you want to remove the PIC from this variant?')">
                                     @csrf
                                     @method('DELETE')

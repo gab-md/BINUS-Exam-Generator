@@ -27,6 +27,13 @@ class PageController extends Controller
 
     public function currentAcademicPeriod(): string
     {
+        if (request()->filled('academic_period')) {
+            $period = (string) request('academic_period');
+            session(['academic_period' => $period]);
+
+            return $period;
+        }
+
         if (session()->has('academic_period')) {
             return session('academic_period');
         }
@@ -51,10 +58,7 @@ class PageController extends Controller
         $user = auth()->user();
         $period = $this->currentAcademicPeriod();
         $query = ExamDocument::with(['course', 'uploader'])
-            ->where(function ($q) use ($period) {
-                $q->where('academic_period', $period)
-                  ->orWhereNull('academic_period');
-            })
+            ->where('academic_period', $period)
             ->latest();
 
         if ($user->role === 'scc') {
@@ -71,8 +75,9 @@ class PageController extends Controller
                   ->orWhereIn('type', ['DDPS', 'MEETING_LIST']);
             });
         } elseif ($user->isLecturer()) {
-            // Lecturers view Course Outline (CO) strictly for courses where they are CURRENTLY assigned as PIC
+            // Lecturers view Course Outline (CO) strictly for courses where they are CURRENTLY assigned as PIC in this period
             $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
+                ->where('academic_period', $period)
                 ->pluck('course_id')
                 ->unique()
                 ->filter();
@@ -84,10 +89,7 @@ class PageController extends Controller
         $uploadTypes = $this->uploadTypesFor($user->role);
         $courses = Course::orderBy('name')->get();
         $currentDdpsId = ExamDocument::where('type', 'DDPS')
-            ->where(function ($q) use ($period) {
-                $q->where('academic_period', $period)
-                  ->orWhereNull('academic_period');
-            })
+            ->where('academic_period', $period)
             ->latest('id')
             ->value('id');
 
@@ -142,10 +144,8 @@ class PageController extends Controller
         }
 
         $hadDdps = $validated['type'] === 'DDPS' && ExamDocument::where('type', 'DDPS')
-            ->where(function ($q) use ($period) {
-                $q->where('academic_period', $period)
-                  ->orWhereNull('academic_period');
-            })->exists();
+            ->where('academic_period', $period)
+            ->exists();
 
         ExamDocument::create([
             'type' => $validated['type'],
@@ -182,16 +182,19 @@ class PageController extends Controller
             abort_unless($document->uploaded_by === $user->id || in_array($document->type, ['DDPS', 'MEETING_LIST'], true), 403, 'You do not have permission to view this document.');
         } elseif ($user->isLecturer()) {
             abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO documents.');
+            $period = $this->currentAcademicPeriod();
             $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
+                ->where('academic_period', $period)
                 ->pluck('course_id')
                 ->unique()
                 ->filter();
             abort_unless($assignedCourseIds->contains($document->course_id), 403, 'You can only view Course Outlines for courses you are currently assigned as PIC.');
         }
 
-        // Only the newest document can be viewed
+        // Only the newest document for its academic period can be viewed
         $latestId = ExamDocument::where('type', $document->type)
             ->where('course_id', $document->course_id)
+            ->where('academic_period', $document->academic_period)
             ->max('id');
         abort_unless((int) $document->id === (int) $latestId, 403, 'Only the latest document can be viewed.');
 
@@ -463,7 +466,9 @@ class PageController extends Controller
             abort_unless($document->uploaded_by === $user->id || in_array($document->type, ['DDPS', 'MEETING_LIST'], true), 403, 'You do not have permission to download this document.');
         } elseif ($user->isLecturer()) {
             abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO documents.');
+            $period = $this->currentAcademicPeriod();
             $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
+                ->where('academic_period', $period)
                 ->pluck('course_id')
                 ->unique()
                 ->filter();
@@ -500,7 +505,11 @@ class PageController extends Controller
 
     private function notifyLecturers(string $message): void
     {
-        $ids = CoursePicAssignment::distinct()->pluck('lecturer_id');
+        $period = $this->currentAcademicPeriod();
+        $ids = CoursePicAssignment::where('academic_period', $period)
+            ->whereNotNull('lecturer_id')
+            ->distinct()
+            ->pluck('lecturer_id');
         foreach ($ids as $id) {
             LecturerNotification::create(['user_id' => $id, 'message' => $message]);
         }
@@ -512,10 +521,7 @@ class PageController extends Controller
     {
         $period = $this->currentAcademicPeriod();
         $ddpsDoc = ExamDocument::where('type', 'DDPS')
-            ->where(function ($q) use ($period) {
-                $q->where('academic_period', $period)
-                  ->orWhereNull('academic_period');
-            })
+            ->where('academic_period', $period)
             ->latest('id')
             ->first();
         if (!$ddpsDoc || !Storage::exists($ddpsDoc->file_path)) {
@@ -618,23 +624,25 @@ class PageController extends Controller
 
                 $assignment = CoursePicAssignment::where('course_id', $courseId)
                     ->where('class_type', $classType)
+                    ->where('academic_period', $period)
                     ->first();
 
                 if ($assignment) {
                     // Update the existing assignment with extracted coordinator if found
+                    $updateData = ['academic_period' => $period];
                     if ($matchedLecId && $assignment->lecturer_id !== $matchedLecId) {
-                        $assignment->update([
-                            'lecturer_id' => $matchedLecId,
-                            'assigned_by' => auth()->id(),
-                        ]);
+                        $updateData['lecturer_id'] = $matchedLecId;
+                        $updateData['assigned_by'] = auth()->id();
                         $syncedCount++;
                     }
+                    $assignment->update($updateData);
                 } else {
                     CoursePicAssignment::create([
-                        'course_id'   => $courseId,
-                        'class_type'  => $classType,
-                        'lecturer_id' => $matchedLecId,
-                        'assigned_by' => auth()->id(),
+                        'course_id'       => $courseId,
+                        'class_type'      => $classType,
+                        'academic_period' => $period,
+                        'lecturer_id'     => $matchedLecId,
+                        'assigned_by'     => auth()->id(),
                     ]);
                     $syncedCount++;
                 }
@@ -648,13 +656,10 @@ class PageController extends Controller
     {
         $courses = Course::with('lecturers')->orderBy('name')->get();
 
-        // Check if there is a DDPS document uploaded
+        // Check if there is a DDPS document uploaded for current period
         $period = $this->currentAcademicPeriod();
         $ddpsDoc = ExamDocument::where('type', 'DDPS')
-            ->where(function ($q) use ($period) {
-                $q->where('academic_period', $period)
-                  ->orWhereNull('academic_period');
-            })
+            ->where('academic_period', $period)
             ->latest('id')
             ->first();
         $ddpsSchedule = [];
@@ -667,15 +672,17 @@ class PageController extends Controller
         // Clean up legacy var_1, var_7, etc. from earlier runs if any
         CoursePicAssignment::where('class_type', 'like', 'var_%')->delete();
 
-        // Ensure every course has at least 1 default Regular variant (with no PIC by default)
+        // Ensure every course has at least 1 default Regular variant for this period
         foreach ($courses as $c) {
             CoursePicAssignment::firstOrCreate(
-                ['course_id' => $c->id, 'class_type' => 'regular'],
+                ['course_id' => $c->id, 'class_type' => 'regular', 'academic_period' => $period],
                 ['lecturer_id' => null, 'assigned_by' => null]
             );
         }
 
-        $assignments = CoursePicAssignment::with(['lecturer', 'course'])->get();
+        $assignments = CoursePicAssignment::with(['lecturer', 'course'])
+            ->where('academic_period', $period)
+            ->get();
         $classTypes = CoursePicAssignment::CLASS_TYPES;
 
         $assignmentsByCourse = $assignments->groupBy('course_id');
@@ -708,13 +715,11 @@ class PageController extends Controller
             );
         }
 
-        // Clean up any dynamically auto-generated @binus.ac.id accounts
-        User::where('email', 'like', '%@binus.ac.id')->delete();
-
-        // Target only the 3 decoy lecturer accounts
-        $allLecturers = User::whereIn('email', ['dosen1@gmail.com', 'dosen2@gmail.com', 'dosen3@gmail.com'])
-            ->orderBy('email')
+        // Get all available lecturers (both seeded decoys and any imported lecturers)
+        $allLecturers = User::whereIn('role', ['lecturer', 'lecturer_pic'])
+            ->orderBy('name')
             ->get();
+
         return view('pic-assignments.index', compact('courses', 'assignments', 'assignmentsByCourse', 'classTypes', 'multiPics', 'lecturerLoad', 'ddpsDoc', 'ddpsSchedule', 'allLecturers'));
     }
 
@@ -747,8 +752,10 @@ class PageController extends Controller
 
         $classType = strtolower(str_replace([' ', '-'], '_', $rawVariant));
 
-        // Check workload limit: check how many distinct courses this lecturer is assigned to
+        // Check workload limit: check how many distinct courses this lecturer is assigned to in this period
+        $period = $this->currentAcademicPeriod();
         $existingAssignedCourses = CoursePicAssignment::where('lecturer_id', $lecturerId)
+            ->where('academic_period', $period)
             ->where(function ($q) use ($courseId, $classType) {
                 $q->where('course_id', '!=', $courseId)
                   ->orWhere('class_type', '!=', $classType);
@@ -759,13 +766,30 @@ class PageController extends Controller
         $wouldExceedLimit = !$existingAssignedCourses->contains($courseId)
             && $existingAssignedCourses->count() >= self::MAX_PIC_PER_LECTURER;
 
-        CoursePicAssignment::updateOrCreate(
-            ['course_id' => $courseId, 'class_type' => $classType],
-            ['lecturer_id' => $lecturerId, 'assigned_by' => auth()->id()]
-        );
+        // Find or create assignment scoped to current period
+        $assignment = CoursePicAssignment::where('course_id', $courseId)
+            ->where('class_type', $classType)
+            ->where('academic_period', $period)
+            ->first();
+
+        if ($assignment) {
+            $assignment->update([
+                'lecturer_id' => $lecturerId,
+                'assigned_by' => auth()->id(),
+            ]);
+        } else {
+            CoursePicAssignment::create([
+                'course_id'       => $courseId,
+                'class_type'      => $classType,
+                'academic_period' => $period,
+                'lecturer_id'     => $lecturerId,
+                'assigned_by'     => auth()->id(),
+            ]);
+        }
 
         ExamQuestion::where('course_id', $courseId)
             ->where('class_type', $classType)
+            ->where('academic_period', $period)
             ->whereIn('status', ['draft', 'submitted'])
             ->update(['lecturer_id' => $lecturerId]);
 
@@ -793,16 +817,19 @@ class PageController extends Controller
     public function deputyVariants()
     {
         $courses = Course::with('lecturers')->orderBy('name')->get();
+        $period = $this->currentAcademicPeriod();
 
-        // Ensure every course has at least 1 default Regular variant (with no PIC by default)
+        // Ensure every course has at least 1 default Regular variant (with no PIC by default) for current period
         foreach ($courses as $c) {
             CoursePicAssignment::firstOrCreate(
-                ['course_id' => $c->id, 'class_type' => 'regular'],
+                ['course_id' => $c->id, 'class_type' => 'regular', 'academic_period' => $period],
                 ['lecturer_id' => null, 'assigned_by' => null]
             );
         }
 
-        $assignments = CoursePicAssignment::with(['lecturer', 'course'])->get();
+        $assignments = CoursePicAssignment::with(['lecturer', 'course'])
+            ->where('academic_period', $period)
+            ->get();
         $assignmentsByCourse = $assignments->groupBy('course_id');
 
         $multiPics = $assignments
@@ -827,6 +854,7 @@ class PageController extends Controller
 
         $courseId = (int) $validated['course_id'];
         $targetType = $validated['target_type'];
+        $period = $this->currentAcademicPeriod();
 
         // If target is global: global usually doesn't have multiple variants, so use 'global'
         if ($targetType === 'global') {
@@ -834,6 +862,7 @@ class PageController extends Controller
         } else {
             // Calculate next regular variant number for this course (variant_1, variant_2, etc.)
             $existingVariantNums = CoursePicAssignment::where('course_id', $courseId)
+                ->where('academic_period', $period)
                 ->where('class_type', 'like', 'variant_%')
                 ->pluck('class_type')
                 ->map(function ($t) {
@@ -845,18 +874,22 @@ class PageController extends Controller
             $classType = 'variant_' . $nextNum;
         }
 
-        // Check if this variant already exists
-        if (CoursePicAssignment::where('course_id', $courseId)->where('class_type', $classType)->exists()) {
+        // Check if this variant already exists for current period
+        if (CoursePicAssignment::where('course_id', $courseId)
+            ->where('class_type', $classType)
+            ->where('academic_period', $period)
+            ->exists()) {
             return redirect()->route('deputy.variants')->with('status', 'Variant ' . ucwords(str_replace('_', ' ', $classType)) . ' already exists for this course.');
         }
 
         $course = Course::findOrFail($courseId);
 
         CoursePicAssignment::create([
-            'course_id' => $courseId,
-            'class_type' => $classType,
-            'lecturer_id' => null,
-            'assigned_by' => auth()->id(),
+            'course_id'       => $courseId,
+            'class_type'      => $classType,
+            'academic_period' => $period,
+            'lecturer_id'     => null,
+            'assigned_by'     => auth()->id(),
         ]);
 
         return redirect()->route('deputy.variants')->with('success', 'Added ' . ($targetType === 'global' ? 'Global Class' : 'Variant ' . $nextNum) . ' for ' . $course->name . '.');
@@ -877,12 +910,23 @@ class PageController extends Controller
 
     public function questions()
     {
+        $period = $this->currentAcademicPeriod();
         $questions = ExamQuestion::with('course')
-            ->where('lecturer_id', auth()->id())->latest()->get();
-        $assignments = $this->myAssignments();
+            ->where('lecturer_id', auth()->id())
+            ->where('academic_period', $period)
+            ->latest()
+            ->get();
 
-        // Find which assignments already have exams finalized by the Deputy
+        $assignments = CoursePicAssignment::with('course')
+            ->where('lecturer_id', auth()->id())
+            ->where('academic_period', $period)
+            ->orderBy('course_id')
+            ->orderBy('class_type')
+            ->get();
+
+        // Find which assignments already have exams finalized by the Deputy in this period
         $finalizedCourseKeys = ExamQuestion::where('lecturer_id', auth()->id())
+            ->where('academic_period', $period)
             ->where('status', 'finalized')
             ->get()
             ->map(fn($q) => $q->course_id . '-' . $q->class_type)
@@ -893,13 +937,17 @@ class PageController extends Controller
 
     public function createQuestion(Request $request)
     {
+        $period = $this->currentAcademicPeriod();
         $assignments = $this->myAssignments();
         $draft = null;
         $selected = $assignments->first()->id;
 
         if ($request->filled('draft')) {
             $draft = ExamQuestion::where('id', $request->query('draft'))
-                ->where('lecturer_id', auth()->id())->where('status', 'draft')->firstOrFail();
+                ->where('lecturer_id', auth()->id())
+                ->where('academic_period', $period)
+                ->where('status', 'draft')
+                ->firstOrFail();
             $match = $assignments->first(fn ($a) => $a->course_id === $draft->course_id && $a->class_type === $draft->class_type);
             $selected = $match?->id ?? $selected;
         } elseif ($request->filled('assignment') && $assignments->contains('id', (int) $request->query('assignment'))) {
@@ -910,6 +958,7 @@ class PageController extends Controller
         if ($selectedAssignment) {
             $isFinalized = ExamQuestion::where('course_id', $selectedAssignment->course_id)
                 ->where('class_type', $selectedAssignment->class_type)
+                ->where('academic_period', $period)
                 ->where('status', 'finalized')
                 ->exists();
 
@@ -917,25 +966,18 @@ class PageController extends Controller
         }
 
         $sections = $draft?->sections() ?: [ExamQuestion::blankSection()];
-        $period = $this->currentAcademicPeriod();
         $ddps = ExamDocument::where('type', 'DDPS')
-            ->where(function ($q) use ($period) {
-                $q->where('academic_period', $period)
-                  ->orWhereNull('academic_period');
-            })
+            ->where('academic_period', $period)
             ->latest('id')
             ->first();
 
-        // Find CO document for this course
+        // Find CO document for this course in current period
         $coDocument = null;
         $extractedCo = null;
         if ($selectedAssignment) {
             $coDocument = ExamDocument::where('type', 'CO')
                 ->where('course_id', $selectedAssignment->course_id)
-                ->where(function ($q) use ($period) {
-                    $q->where('academic_period', $period)
-                      ->orWhereNull('academic_period');
-                })
+                ->where('academic_period', $period)
                 ->latest('id')
                 ->first();
 
@@ -961,9 +1003,11 @@ class PageController extends Controller
 
         $assignment = $assignments->firstWhere('id', (int) $validated['assignment_id']);
 
-        // Check if an exam for this assignment is already finalized by the Deputy
+        // Check if an exam for this assignment is already finalized by the Deputy in this period
+        $period = $this->currentAcademicPeriod();
         $isFinalized = ExamQuestion::where('course_id', $assignment->course_id)
             ->where('class_type', $assignment->class_type)
+            ->where('academic_period', $period)
             ->where('status', 'finalized')
             ->exists();
 
@@ -975,7 +1019,10 @@ class PageController extends Controller
         $draft = null;
         if (!empty($validated['draft_id'])) {
             $draft = ExamQuestion::where('id', $validated['draft_id'])
-                ->where('lecturer_id', auth()->id())->where('status', 'draft')->firstOrFail();
+                ->where('lecturer_id', auth()->id())
+                ->where('academic_period', $period)
+                ->where('status', 'draft')
+                ->firstOrFail();
         }
 
         if ($action === 'add_section'
@@ -1045,7 +1092,11 @@ class PageController extends Controller
 
     private function ddpsContextFor(CoursePicAssignment $assignment): array
     {
-        $doc = ExamDocument::where('type', 'DDPS')->latest('id')->first();
+        $period = $assignment->academic_period ?? $this->currentAcademicPeriod();
+        $doc = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->latest('id')
+            ->first();
         if (!$doc || !Storage::exists($doc->file_path)){
             return [null, []];
         }
@@ -1215,8 +1266,13 @@ class PageController extends Controller
 
     private function myAssignments()
     {
+        $period = $this->currentAcademicPeriod();
         $assignments = CoursePicAssignment::with('course')
-            ->where('lecturer_id', auth()->id())->orderBy('course_id')->orderBy('class_type')->get();
+            ->where('lecturer_id', auth()->id())
+            ->where('academic_period', $period)
+            ->orderBy('course_id')
+            ->orderBy('class_type')
+            ->get();
         abort_if($assignments->isEmpty(), 403, 'SCC must assign you as PIC first.');
 
         return $assignments;
@@ -1226,11 +1282,13 @@ class PageController extends Controller
     {
         $firstSecTitle = !empty($sections[0]['title']) ? $sections[0]['title'] : 'Exam Questions';
         $title = $assignment->label() . ' - ' . $firstSecTitle;
+        $period = $assignment->academic_period ?? $this->currentAcademicPeriod();
 
         $values = [
             'title' => $title,
             'course_id' => $assignment->course_id,
             'class_type' => $assignment->class_type,
+            'academic_period' => $period,
             'content' => ['sections' => $sections],
         ];
 
@@ -1269,13 +1327,10 @@ class PageController extends Controller
         $sections = $question->sections() ?: [ExamQuestion::blankSection()];
 
         // Find CO document for this course
-        $period = $this->currentAcademicPeriod();
+        $period = $question->academic_period ?? $this->currentAcademicPeriod();
         $coDocument = ExamDocument::where('type', 'CO')
             ->where('course_id', $question->course_id)
-            ->where(function ($q) use ($period) {
-                $q->where('academic_period', $period)
-                  ->orWhereNull('academic_period');
-            })
+            ->where('academic_period', $period)
             ->latest('id')
             ->first();
 
@@ -1352,10 +1407,7 @@ class PageController extends Controller
 
         $period = $this->currentAcademicPeriod();
         $hasDdps = ExamDocument::where('type', 'DDPS')
-            ->where(function ($q) use ($period) {
-                $q->where('academic_period', $period)
-                  ->orWhereNull('academic_period');
-            })
+            ->where('academic_period', $period)
             ->exists();
 
         if (!$hasDdps) {
@@ -1372,21 +1424,27 @@ class PageController extends Controller
         $period = $this->currentAcademicPeriod();
         if (auth()->user()->role === 'scc') {
             $submittedQuestions = ExamQuestion::with(['course', 'lecturer'])
-                ->where('status', 'submitted')->latest()->get();
+                ->where('academic_period', $period)
+                ->where('status', 'submitted')
+                ->latest()
+                ->get();
             $recheckQuestions = ExamQuestion::with(['course', 'lecturer'])
-                ->whereIn('status', ['generated', 'revision_requested'])->latest()->get();
+                ->where('academic_period', $period)
+                ->whereIn('status', ['generated', 'revision_requested'])
+                ->latest()
+                ->get();
             $hasDdps = ExamDocument::where('type', 'DDPS')
-                ->where(function ($q) use ($period) {
-                    $q->where('academic_period', $period)
-                      ->orWhereNull('academic_period');
-                })
+                ->where('academic_period', $period)
                 ->exists();
 
             return view('exams.recheck-scc', compact('submittedQuestions', 'recheckQuestions', 'hasDdps'));
         }
 
         $questions = ExamQuestion::with(['course', 'lecturer', 'copyCenterJob'])
-            ->whereIn('status', ['approved', 'finalized'])->latest()->get();
+            ->where('academic_period', $period)
+            ->whereIn('status', ['approved', 'finalized'])
+            ->latest()
+            ->get();
 
         return view('exams.recheck-deputy', compact('questions'));
     }
@@ -1430,7 +1488,11 @@ class PageController extends Controller
 
     public function copyCenter()
     {
-        $jobs = CopyCenterJob::with('examQuestion.course')->latest()->get();
+        $period = $this->currentAcademicPeriod();
+        $jobs = CopyCenterJob::with('examQuestion.course')
+            ->whereHas('examQuestion', fn($q) => $q->where('academic_period', $period))
+            ->latest()
+            ->get();
 
         return view('copy-center.index', compact('jobs'));
     }
