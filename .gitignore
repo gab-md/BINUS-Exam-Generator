@@ -3,3 +3,4 @@
 .env
 /storage/*.key
 /database/*.sqlite
+/storage/app/public/question-images

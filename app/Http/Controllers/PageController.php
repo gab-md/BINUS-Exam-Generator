@@ -82,7 +82,13 @@ class PageController extends Controller
                 ->unique()
                 ->filter();
 
-            $query->where('type', 'CO')->whereIn('course_id', $assignedCourseIds);
+            // DDPS can be viewed by all lecturers
+            $query->where(function ($q) use ($assignedCourseIds){
+                $q->where('type', 'DDPS')
+                ->orWhere(function ($q2) use ($assignedCourseIds){
+                    $q2->where('type', 'CO')->whereIn('course_id', $assignedCourseIds);
+                });
+            });
         }
 
         $documents = $query->get();
@@ -180,15 +186,17 @@ class PageController extends Controller
             abort_unless($document->type === 'DDPS' || $document->uploaded_by === $user->id || in_array($document->type, ['CO', 'EXAM_SCHEDULE'], true), 403, 'You do not have permission to view this document.');
         } elseif ($user->role === 'deputy') {
             abort_unless($document->uploaded_by === $user->id || in_array($document->type, ['DDPS', 'MEETING_LIST'], true), 403, 'You do not have permission to view this document.');
-        } elseif ($user->isLecturer()) {
-            abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO documents.');
-            $period = $this->currentAcademicPeriod();
-            $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
-                ->where('academic_period', $period)
-                ->pluck('course_id')
-                ->unique()
-                ->filter();
-            abort_unless($assignedCourseIds->contains($document->course_id), 403, 'You can only view Course Outlines for courses you are currently assigned as PIC.');
+        } elseif ($user->isLecturer()){
+            if ($document->type !== 'DDPS'){
+                abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO and DDPS documents.');
+                $period = $this->currentAcademicPeriod();
+                $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
+                    ->where('academic_period', $period)
+                    ->pluck('course_id')
+                    ->unique()
+                    ->filter();
+                abort_unless($assignedCourseIds->contains($document->course_id), 403, 'You can only view Course Outlines for courses you are currently assigned as PIC.');
+            }
         }
 
         // Only the newest document for its academic period can be viewed
@@ -464,15 +472,17 @@ class PageController extends Controller
             abort_unless($document->type === 'DDPS' || $document->uploaded_by === $user->id || in_array($document->type, ['CO', 'EXAM_SCHEDULE'], true), 403, 'You do not have permission to download this document.');
         } elseif ($user->role === 'deputy') {
             abort_unless($document->uploaded_by === $user->id || in_array($document->type, ['DDPS', 'MEETING_LIST'], true), 403, 'You do not have permission to download this document.');
-        } elseif ($user->isLecturer()) {
-            abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO documents.');
-            $period = $this->currentAcademicPeriod();
-            $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
-                ->where('academic_period', $period)
-                ->pluck('course_id')
-                ->unique()
-                ->filter();
-            abort_unless($assignedCourseIds->contains($document->course_id), 403, 'You can only view Course Outlines for courses you are currently assigned as PIC.');
+        } elseif ($user->isLecturer()){
+            if ($document->type !== 'DDPS'){
+                abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO and DDPS documents.');
+                $period = $this->currentAcademicPeriod();
+                $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
+                    ->where('academic_period', $period)
+                    ->pluck('course_id')
+                    ->unique()
+                    ->filter();
+                abort_unless($assignedCourseIds->contains($document->course_id), 403, 'You can only view Course Outlines for courses you are currently assigned as PIC.');
+            }
         }
 
         abort_unless(Storage::exists($document->file_path), 404, 'The file is missing from storage.');
