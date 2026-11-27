@@ -23,7 +23,7 @@ Route::middleware('auth')->group(function () {
 });
 
 // ---------- The app ----------
-Route::middleware(['auth', 'password.changed'])->group(function () {
+Route::middleware(['auth', 'password.changed', 'pic'])->group(function () {
     // Default page per role: SCC -> exam generate, Deputy -> exam recheck, Lecturer -> documents
     Route::get('/', [PageController::class, 'home'])->name('home');
 

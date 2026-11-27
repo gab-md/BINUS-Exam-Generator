@@ -733,10 +733,17 @@ class PageController extends Controller
                     $cleanName = preg_replace('/,.*$/', '', $coordName);
                     $cleanName = trim($cleanName);
 
+                    // 0. Match by lecturer code first
+                    $matchedLecturer = $coordCode !== ''
+                        ? $allLecturers->first(fn ($lec) => strcasecmp((string) $lec->lecturer_code, $coordCode) === 0)
+                        : null;
+
                     // 1. Try matching by exact name
-                    $matchedLecturer = $allLecturers->first(function ($lec) use ($cleanName, $coordName) {
-                        return strcasecmp($lec->name, $cleanName) === 0 || strcasecmp($lec->name, $coordName) === 0;
-                    });
+                    if (!$matchedLecturer){
+                        $matchedLecturer = $allLecturers->first(function ($lec) use ($cleanName, $coordName){
+                            return strcasecmp($lec->name, $cleanName) === 0 || strcasecmp($lec->name, $coordName) === 0;
+                        });
+                    }
 
                     // 2. Try partial name match
                     if (!$matchedLecturer && strlen($cleanName) >= 3) {
@@ -753,12 +760,17 @@ class PageController extends Controller
                             ['email' => $email],
                             [
                                 'name' => $displayName,
+                                'lecturer_code' => $coordCode ?: null,
                                 'role' => 'lecturer',
                                 'password' => 'Exam@12345',
                                 'must_change_password' => false,
                             ]
                         );
                         $allLecturers->push($matchedLecturer);
+                    }
+
+                    if ($matchedLecturer && $coordCode !== '' && empty($matchedLecturer->lecturer_code)){
+                        $matchedLecturer->update(['lecturer_code' => $coordCode]);
                     }
 
                     if ($matchedLecturer) {

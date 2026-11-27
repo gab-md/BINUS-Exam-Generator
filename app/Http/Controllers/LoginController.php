@@ -30,6 +30,11 @@ class LoginController extends Controller
 
         $user = Auth::user();
 
+        if ($user->isLecturer() && !$user->isPic()){
+            Auth::logout();
+            return back()->withErrors(['email' => self::NON_PIC_MESSAGE])->onlyInput('email');
+        }
+
         $request->session()->regenerate();
 
         $markerFile = storage_path('framework/server_started_at');
