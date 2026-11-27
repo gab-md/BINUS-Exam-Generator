@@ -9,10 +9,18 @@
 <ul>
     @forelse($assignments as $assignment)
         @php($key = $assignment->course_id . '-' . $assignment->class_type)
+        @php($hasCo = in_array($assignment->course_id, $coCourseIds, true))
         @if(in_array($key, $finalizedCourseKeys, true))
             <li>
                 {{ $assignment->label() }} - 
                 <span style="color: #2b6cb0; font-weight: bold;">Finalized by Deputy</span> (Exam questions locked)
+            </li>
+        @elseif(!$hasDdps || !$hasCo)
+            @php($missing = array_filter([!$hasDdps ? 'DDPS' : null, !$hasCo ? 'Course Outline (CO)' : null]))
+            <li>
+                {{ $assignment->label() }} - 
+                <span style="color: #c53030; font-weight: bold;">Unavailable</span>
+                <span style="color: #666;">(Waiting for {{ implode(' & ', $missing) }} to be uploaded)</span>
             </li>
         @else
             <li>
@@ -30,13 +38,18 @@
     <thead><tr><th>Title</th><th>Course</th><th>Status</th><th></th></tr></thead>
     <tbody>
         @forelse($questions as $question)
+            @php($questionHasCo = in_array($question->course_id, $coCourseIds, true))
             <tr>
                 <td>{{ $question->title ?? 'Untitled draft' }}</td>
                 <td>{{ $question->courseLabel() }}</td>
                 <td>{{ $question->statusLabel() }}</td>
                 <td>
                     @if($question->status === 'draft')
-                        <a href="{{ route('questions.create', ['draft' => $question->id]) }}">Continue draft</a>
+                        @if($hasDdps && $questionHasCo)
+                            <a href="{{ route('questions.create', ['draft' => $question->id]) }}">Continue draft</a>
+                        @else
+                            <span style="color: #999;">Locked (Waiting for DDPS &amp; CO)</span>
+                        @endif
                     @else
                         <a href="{{ route('questions.preview.saved', $question) }}" target="_blank">Preview</a>
                     @endif

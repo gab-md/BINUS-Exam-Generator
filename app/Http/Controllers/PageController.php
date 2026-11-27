@@ -284,35 +284,44 @@ class PageController extends Controller
                 }
 
                 // 5. Assessment Rubric (Study Program Specific Outcomes)
-                $rubricMatches = preg_split('/(?=\bLO\s*\d+\s*\n\s*\d+\.\d+\.)/i', $text);
-                foreach ($rubricMatches as $part) {
-                    $part = trim($part);
-                    if (!preg_match('/^LO\s*(\d+)\s*\n\s*(\d+\.\d+\..*)$/is', $part, $m)) {
-                        continue;
+                $rubrics = $this->parseCoRubricsFromPages($pdf->getPages());
+
+                // Fallback regex parsing if coordinate-based extraction found no rows
+                if (empty($rubrics)) {
+                    $rubricMatches = preg_split('/(?=\bLO\s*\d+\s*\n\s*\d+\.\d+\.)/i', $text);
+                    foreach ($rubricMatches as $part) {
+                        $part = trim($part);
+                        if (!preg_match('/^LO\s*(\d+)\s*\n\s*(\d+\.\d+\..*)$/is', $part, $m)) {
+                            continue;
+                        }
+                        $lo = 'LO ' . $m[1];
+                        $body = $m[2];
+
+                        if (preg_match('/^(.*?)(?=\n\s*(?:The explanation|Explanation is|The distinction|The identification|The constructed|The\b|Explanation\b))/is', $body, $indMatch)) {
+                            $indicator = preg_replace('/\s+/', ' ', trim($indMatch[1]));
+                            $desc = trim(substr($body, strlen($indMatch[0])));
+                        } else {
+                            $lines = explode("\n", $body);
+                            $indicator = preg_replace('/\s+/', ' ', trim($lines[0]));
+                            $desc = trim(implode("\n", array_slice($lines, 1)));
+                        }
+
+                        $descLines = array_filter(explode("\n", $desc), function ($l) {
+                            $lt = trim($l);
+                            return !preg_match('/^(Course Outline|FM - BINUS|Study Program|Assessment Activity|THEORY:|LAB:|8\.\s+Evaluation|9\.\s+Assessment)/i', $lt);
+                        });
+                        $cleanDesc = preg_replace('/\s+/', ' ', trim(implode(' ', $descLines)));
+
+                        $rubrics[] = [
+                            'lo' => $lo,
+                            'indicator' => $indicator,
+                            'excellent' => '',
+                            'good' => '',
+                            'average' => '',
+                            'poor' => '',
+                            'proficiency_summary' => $cleanDesc,
+                        ];
                     }
-                    $lo = 'LO ' . $m[1];
-                    $body = $m[2];
-
-                    if (preg_match('/^(.*?)(?=\n\s*(?:The explanation|Explanation is|The distinction|The identification|The constructed|The\b|Explanation\b))/is', $body, $indMatch)) {
-                        $indicator = preg_replace('/\s+/', ' ', trim($indMatch[1]));
-                        $desc = trim(substr($body, strlen($indMatch[0])));
-                    } else {
-                        $lines = explode("\n", $body);
-                        $indicator = preg_replace('/\s+/', ' ', trim($lines[0]));
-                        $desc = trim(implode("\n", array_slice($lines, 1)));
-                    }
-
-                    $descLines = array_filter(explode("\n", $desc), function($l) {
-                        $lt = trim($l);
-                        return !preg_match('/^(Course Outline|FM - BINUS|Study Program|Assessment Activity|THEORY:|LAB:|8\.\s+Evaluation|9\.\s+Assessment)/i', $lt);
-                    });
-                    $cleanDesc = preg_replace('/\s+/', ' ', trim(implode(' ', $descLines)));
-
-                    $rubrics[] = [
-                        'lo' => $lo,
-                        'indicator' => $indicator,
-                        'proficiency_summary' => $cleanDesc,
-                    ];
                 }
             }
         } catch (\Throwable $e) {
@@ -326,6 +335,137 @@ class PageController extends Controller
             'los' => $los,
             'rubrics' => $rubrics,
         ];
+    }
+
+    /**
+     * Extract Assessment Rubric rows split into LO, Indicators, and 4 Proficiency Level columns
+     * using PDF text coordinates (getDataTm).
+     */
+    private function parseCoRubricsFromPages(array $pages): array
+    {
+        $rubrics = [];
+        $inRubric = false;
+        $colBounds = [
+            'ind_min'  => 91.0,
+            'exc_min'  => 265.0,
+            'good_min' => 343.0,
+            'avg_min'  => 417.0,
+            'poor_min' => 495.0,
+        ];
+
+        foreach ($pages as $page) {
+            $pageText = $page->getText();
+            if (!$inRubric && stripos($pageText, 'Assessment Rubric') === false) {
+                continue;
+            }
+
+            $tm = $page->getDataTm();
+            if (empty($tm)) {
+                continue;
+            }
+
+            $headerBottomY = null;
+            if (stripos($pageText, 'Assessment Rubric') !== false) {
+                $inRubric = true;
+                foreach ($tm as $item) {
+                    $t = trim($item[1]);
+                    $x = (float) $item[0][4];
+                    $y = (float) $item[0][5];
+                    if (strcasecmp($t, 'Excellent') === 0) $colBounds['exc_min'] = $x - 20;
+                    if (strcasecmp($t, 'Good') === 0) $colBounds['good_min'] = $x - 25;
+                    if (strcasecmp($t, 'Average') === 0) $colBounds['avg_min'] = $x - 20;
+                    if (strcasecmp($t, 'Poor') === 0) $colBounds['poor_min'] = $x - 25;
+                    if (preg_match('/^\(85\s*-\s*100\)$|^\(<=\s*64\)$/i', $t)) {
+                        $headerBottomY = $headerBottomY === null ? $y : min($headerBottomY, $y);
+                    }
+                }
+            }
+
+            $items = [];
+            $rowStarts = [];
+            foreach ($tm as $item) {
+                $t = trim($item[1]);
+                if ($t === '') {
+                    continue;
+                }
+                $x = (float) $item[0][4];
+                $y = (float) $item[0][5];
+
+                if ($y > 760 || $y < 60) {
+                    continue;
+                }
+                if ($headerBottomY !== null && $y >= $headerBottomY - 5) {
+                    continue;
+                }
+                if (preg_match('/^(Course Outline|FM - BINUS|Study Program|Prepared by|Approved by|Checked by|Acknowledged by|Subject Master|Subject Content|Head of Program)/i', $t)) {
+                    continue;
+                }
+
+                if ($x >= $colBounds['ind_min'] && $x < $colBounds['exc_min'] && preg_match('/^\d+\.\d+\./', $t)) {
+                    $rowStarts[] = $y;
+                }
+                $items[] = ['x' => $x, 'y' => $y, 'text' => $t];
+            }
+
+            if (empty($rowStarts)) {
+                continue;
+            }
+
+            rsort($rowStarts);
+            $uniqueStarts = [];
+            foreach ($rowStarts as $ry) {
+                if (empty($uniqueStarts) || abs(end($uniqueStarts) - $ry) > 8) {
+                    $uniqueStarts[] = $ry;
+                }
+            }
+
+            foreach ($uniqueStarts as $idx => $topY) {
+                $maxY = $topY + 6;
+                $minY = isset($uniqueStarts[$idx + 1]) ? ($uniqueStarts[$idx + 1] + 6) : 55;
+
+                $rowItems = array_filter($items, fn($it) => $it['y'] <= $maxY && $it['y'] > $minY);
+                usort($rowItems, fn($a, $b) => ($b['y'] <=> $a['y']) ?: ($a['x'] <=> $b['x']));
+
+                $cols = ['lo' => [], 'indicator' => [], 'excellent' => [], 'good' => [], 'average' => [], 'poor' => []];
+                foreach ($rowItems as $it) {
+                    $x = $it['x'];
+                    if ($x < $colBounds['ind_min']) {
+                        $cols['lo'][] = $it['text'];
+                    } elseif ($x < $colBounds['exc_min']) {
+                        $cols['indicator'][] = $it['text'];
+                    } elseif ($x < $colBounds['good_min']) {
+                        $cols['excellent'][] = $it['text'];
+                    } elseif ($x < $colBounds['avg_min']) {
+                        $cols['good'][] = $it['text'];
+                    } elseif ($x < $colBounds['poor_min']) {
+                        $cols['average'][] = $it['text'];
+                    } else {
+                        $cols['poor'][] = $it['text'];
+                    }
+                }
+
+                $lo = preg_replace('/\s+/', ' ', trim(implode(' ', $cols['lo'])));
+                $indicator = preg_replace('/\s+/', ' ', trim(implode(' ', $cols['indicator'])));
+                if ($indicator !== '') {
+                    $excellent = preg_replace('/\s+/', ' ', trim(implode(' ', $cols['excellent'])));
+                    $good      = preg_replace('/\s+/', ' ', trim(implode(' ', $cols['good'])));
+                    $average   = preg_replace('/\s+/', ' ', trim(implode(' ', $cols['average'])));
+                    $poor      = preg_replace('/\s+/', ' ', trim(implode(' ', $cols['poor'])));
+
+                    $rubrics[] = [
+                        'lo'                  => $lo,
+                        'indicator'           => $indicator,
+                        'excellent'           => $excellent,
+                        'good'                => $good,
+                        'average'             => $average,
+                        'poor'                => $poor,
+                        'proficiency_summary' => trim(implode(' | ', array_filter([$excellent, $good, $average, $poor]))),
+                    ];
+                }
+            }
+        }
+
+        return $rubrics;
     }
 
     private function parseDdpsFile(string $fullPath, string $ext): array
@@ -942,15 +1082,42 @@ class PageController extends Controller
             ->map(fn($q) => $q->course_id . '-' . $q->class_type)
             ->all();
 
-        return view('questions.index', compact('questions', 'assignments', 'finalizedCourseKeys'));
+        $hasDdps = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->exists();
+
+        $coCourseIds = ExamDocument::where('type', 'CO')
+            ->where('academic_period', $period)
+            ->whereNotNull('course_id')
+            ->pluck('course_id')
+            ->unique()
+            ->all();
+
+        return view('questions.index', compact('questions', 'assignments', 'finalizedCourseKeys', 'hasDdps', 'coCourseIds'));
     }
 
     public function createQuestion(Request $request)
     {
         $period = $this->currentAcademicPeriod();
         $assignments = $this->myAssignments();
+
+        $hasDdps = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->exists();
+
+        $coCourseIds = ExamDocument::where('type', 'CO')
+            ->where('academic_period', $period)
+            ->whereNotNull('course_id')
+            ->pluck('course_id')
+            ->unique()
+            ->all();
+
+        $readyAssignments = $hasDdps
+            ? $assignments->filter(fn ($a) => in_array($a->course_id, $coCourseIds, true))->values()
+            : collect();
+
         $draft = null;
-        $selected = $assignments->first()->id;
+        $selected = $readyAssignments->first()?->id;
 
         if ($request->filled('draft')) {
             $draft = ExamQuestion::where('id', $request->query('draft'))
@@ -958,11 +1125,35 @@ class PageController extends Controller
                 ->where('academic_period', $period)
                 ->where('status', 'draft')
                 ->firstOrFail();
-            $match = $assignments->first(fn ($a) => $a->course_id === $draft->course_id && $a->class_type === $draft->class_type);
+
+            abort_unless(
+                $hasDdps && in_array($draft->course_id, $coCourseIds, true),
+                403,
+                'You cannot access this course or fill in exam questions until both the DDPS and its Course Outline (CO) have been uploaded.'
+            );
+
+            $match = $readyAssignments->first(fn ($a) => $a->course_id === $draft->course_id && $a->class_type === $draft->class_type);
             $selected = $match?->id ?? $selected;
         } elseif ($request->filled('assignment') && $assignments->contains('id', (int) $request->query('assignment'))) {
-            $selected = (int) $request->query('assignment');
+            $requestedId = (int) $request->query('assignment');
+            $requested = $assignments->firstWhere('id', $requestedId);
+
+            abort_unless(
+                $requested && $hasDdps && in_array($requested->course_id, $coCourseIds, true),
+                403,
+                'You cannot access this course or fill in exam questions until both the DDPS and its Course Outline (CO) have been uploaded.'
+            );
+
+            $selected = $requestedId;
         }
+
+        abort_if(
+            $readyAssignments->isEmpty(),
+            403,
+            'You cannot access any assigned course yet. Both the DDPS and the Course Outline (CO) must be uploaded first.'
+        );
+
+        $assignments = $readyAssignments;
 
         $selectedAssignment = $assignments->firstWhere('id', $selected);
         if ($selectedAssignment) {
@@ -1013,8 +1204,23 @@ class PageController extends Controller
 
         $assignment = $assignments->firstWhere('id', (int) $validated['assignment_id']);
 
-        // Check if an exam for this assignment is already finalized by the Deputy in this period
+        // Ensure both DDPS and CO have been uploaded for this course in this period
         $period = $this->currentAcademicPeriod();
+        $hasDdps = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->exists();
+        $hasCo = ExamDocument::where('type', 'CO')
+            ->where('course_id', $assignment->course_id)
+            ->where('academic_period', $period)
+            ->exists();
+
+        abort_unless(
+            $hasDdps && $hasCo,
+            403,
+            'You cannot access this course or fill in exam questions until both the DDPS and its Course Outline (CO) have been uploaded.'
+        );
+
+        // Check if an exam for this assignment is already finalized by the Deputy in this period
         $isFinalized = ExamQuestion::where('course_id', $assignment->course_id)
             ->where('class_type', $assignment->class_type)
             ->where('academic_period', $period)

@@ -47,17 +47,30 @@
                     <table border="1" cellpadding="6" style="border-collapse: collapse; width: 100%; margin-top: 6px; background: #fff;">
                         <thead style="background: #edf2f7;">
                             <tr>
-                                <th width="80">LO</th>
-                                <th width="260">Indicator</th>
-                                <th>Proficiency Level Summary</th>
+                                <th rowspan="2" width="70" style="text-align: center; vertical-align: middle;">LO</th>
+                                <th rowspan="2" width="220" style="text-align: center; vertical-align: middle;">Indicators</th>
+                                <th colspan="4" style="text-align: center;">Proficiency Level</th>
+                            </tr>
+                            <tr>
+                                <th style="text-align: center;">Excellent<br>(85 - 100)</th>
+                                <th style="text-align: center;">Good<br>(75 - 84)</th>
+                                <th style="text-align: center;">Average<br>(65 - 74)</th>
+                                <th style="text-align: center;">Poor<br>(&lt;= 64)</th>
                             </tr>
                         </thead>
                         <tbody>
                             @foreach($extractedCo['rubrics'] as $rubric)
                                 <tr>
-                                    <td align="center"><strong><span style="background: #e2e8f0; padding: 2px 6px; border-radius: 3px;">{{ $rubric['lo'] }}</span></strong></td>
-                                    <td><strong>{{ $rubric['indicator'] }}</strong></td>
-                                    <td style="font-size: 0.9em; color: #4a5568;">{{ $rubric['proficiency_summary'] }}</td>
+                                    <td align="center" style="vertical-align: middle;"><strong>{{ $rubric['lo'] }}</strong></td>
+                                    <td style="vertical-align: top;">{{ $rubric['indicator'] }}</td>
+                                    @if(!empty($rubric['excellent']) || !empty($rubric['good']) || !empty($rubric['average']) || !empty($rubric['poor']))
+                                        <td style="vertical-align: top; font-size: 0.9em;">{{ $rubric['excellent'] ?? '' }}</td>
+                                        <td style="vertical-align: top; font-size: 0.9em;">{{ $rubric['good'] ?? '' }}</td>
+                                        <td style="vertical-align: top; font-size: 0.9em;">{{ $rubric['average'] ?? '' }}</td>
+                                        <td style="vertical-align: top; font-size: 0.9em;">{{ $rubric['poor'] ?? '' }}</td>
+                                    @else
+                                        <td colspan="4" style="vertical-align: top; font-size: 0.9em; color: #4a5568;">{{ $rubric['proficiency_summary'] ?? '' }}</td>
+                                    @endif
                                 </tr>
                             @endforeach
                         </tbody>
