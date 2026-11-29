@@ -1285,6 +1285,16 @@ class PageController extends Controller
         return redirect()->route('questions.index')->with('success', 'Exam questions submitted to SCC.');
     }
 
+    public function destroyQuestion(ExamQuestion $question)
+    {
+        abort_unless($question->lecturer_id === auth()->id(), 403, 'This is not your exam.');
+        abort_unless($question->status === 'draft', 422, 'Only drafts can be deleted.');
+
+        $question->delete();
+
+        return redirect()->route('questions.index')->with('success', 'Draft deleted.');
+    }
+
     private function ddpsHeaderInfo(array $rows): array
     {
         $patterns = [

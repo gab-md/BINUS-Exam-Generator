@@ -42,6 +42,7 @@ Route::middleware(['auth', 'password.changed', 'pic'])->group(function () {
         Route::get('/questions/create', [PageController::class, 'createQuestion'])->name('questions.create');
         Route::post('/questions', [PageController::class, 'storeQuestion'])->name('questions.store');
         Route::post('questions/preview', [PageController::class, 'previewQuestion'])->name('questions.preview');
+        Route::delete('/questions/{question}', [PageController::class, 'destroyQuestion'])->whereNumber('question')->name('questions.destroy');
     });
 
     // Lecturer: Upload images in text editor

@@ -50,6 +50,13 @@
                         @else
                             <span style="color: #999;">Locked (Waiting for DDPS &amp; CO)</span>
                         @endif
+                        |
+                        <form method="POST" action="{{ route('questions.destroy', $question) }}" style="display:inline"
+                            onsubmit="return confirm('Delete this draft? This cannot be undone.');">
+                            @csrf
+                            @method('DELETE')
+                            <button type="submit" style="background:none;border:none;padding:0;color:#c53030;cursor:pointer;text-decoration:underline;font:inherit;">Delete</button>
+                        </form>
                     @else
                         <a href="{{ route('questions.preview.saved', $question) }}" target="_blank">Preview</a>
                     @endif
