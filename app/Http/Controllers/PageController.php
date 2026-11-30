@@ -222,7 +222,7 @@ class PageController extends Controller
             }
         }
 
-        // If it's a Course Outline (CO) PDF, parse and display Course Information, Learning Outcomes, and Assessment Rubric
+        // If it's a Course Outline (CO) PDF, parse and display Learning Outcomes, Assessment Rubric, Topics, and Schedule
         if ($document->type === 'CO') {
             $ext = strtolower(pathinfo($document->original_name, PATHINFO_EXTENSION));
             if ($ext === 'pdf') {
@@ -232,6 +232,9 @@ class PageController extends Controller
                     'courseInfo' => $extractedCo['info'] ?? [],
                     'los' => $extractedCo['los'] ?? [],
                     'rubrics' => $extractedCo['rubrics'] ?? [],
+                    'topics' => $extractedCo['topics'] ?? [],
+                    'coSchedule' => $extractedCo['schedule'] ?? [],
+                    'picExamHistory' => $this->picExamHistoryFor($document->course_id),
                 ]);
             }
         }
@@ -249,6 +252,8 @@ class PageController extends Controller
         ];
         $los = [];
         $rubrics = [];
+        $topics = [];
+        $schedule = [];
 
         try {
             if (class_exists(\Smalot\PdfParser\Parser::class) && file_exists($fullPath)) {
@@ -272,6 +277,18 @@ class PageController extends Controller
                     $info['description'] = trim(preg_replace('/\s+/', ' ', $desc[1]));
                 }
 
+                // 3b. Topics (Section 3. Topics)
+                if (preg_match('/3\.\s+Topics\s*(.*?)(?:\d+\.\s+Learning|\Z)/is', $text, $topSec)) {
+                    $rawTop = preg_replace('/(?:Course Outline\s+[^\n\r]+|FM\s*-\s*BINUS[^\n\r]+|Study Program[^\n\r]+Bina Nusantara University)/iu', '', $topSec[1]);
+                    $lines = preg_split('/[\r\n]+/', $rawTop);
+                    foreach ($lines as $line) {
+                        $clean = trim(preg_replace('/^[•\-\*\x{00A0}\s]+/u', '', $line));
+                        if ($clean !== '' && !preg_match('/^3\.\s*Topics$/i', $clean)) {
+                            $topics[] = $clean;
+                        }
+                    }
+                }
+
                 // 4. Learning Outcomes (LO)
                 if (preg_match('/Learning Outcomes\s*(?:On successful completion[^\n\r]*)?(.*?)(?:\d+\.\s+Teaching|5\.|\Z)/is', $text, $loSec)) {
                     preg_match_all('/(?:•|\*|-)?\s*(LO\s*\d+)\s*[:\-–]\s*([^\n\r]+)/i', $loSec[1], $loMatches, PREG_SET_ORDER);
@@ -283,8 +300,10 @@ class PageController extends Controller
                     }
                 }
 
-                // 5. Assessment Rubric (Study Program Specific Outcomes)
-                $rubrics = $this->parseCoRubricsFromPages($pdf->getPages());
+                // 5. Assessment Rubric & 7. Schedule
+                $pages = $pdf->getPages();
+                $rubrics = $this->parseCoRubricsFromPages($pages);
+                $schedule = $this->parseCoScheduleFromPages($pages);
 
                 // Fallback regex parsing if coordinate-based extraction found no rows
                 if (empty($rubrics)) {
@@ -334,7 +353,143 @@ class PageController extends Controller
             'info' => $info,
             'los' => $los,
             'rubrics' => $rubrics,
+            'topics' => $topics,
+            'schedule' => $schedule,
         ];
+    }
+
+    /**
+     * Extract Section 7 (Schedule) grouped by Lecture/Lab type using PDF text coordinates.
+     */
+    private function parseCoScheduleFromPages(array $pages): array
+    {
+        $groups = [];
+        $currentGroupIdx = null;
+        $inSchedule = false;
+
+        foreach ($pages as $page) {
+            try {
+                $dataTm = $page->getDataTm();
+            } catch (\Throwable $e) {
+                continue;
+            }
+
+            $items = [];
+            foreach ($dataTm as $entry) {
+                $x = (float) ($entry[0][4] ?? 0);
+                $y = (float) ($entry[0][5] ?? 0);
+                $txt = trim(str_replace("\xC2\xA0", ' ', (string) ($entry[1] ?? '')));
+                if ($txt === '' || $y > 780.0 || $y < 40.0) {
+                    continue;
+                }
+                if (preg_match('/^(Course Outline|FM\s*-\s*BINUS|Study Program\s+.+Bina Nusantara University)/iu', $txt)) {
+                    continue;
+                }
+                $items[] = ['x' => $x, 'y' => $y, 'text' => $txt];
+            }
+
+            // Sort top-to-bottom (Y desc), then left-to-right (X asc)
+            usort($items, function ($a, $b) {
+                if (abs($a['y'] - $b['y']) > 2.5) {
+                    return $b['y'] <=> $a['y'];
+                }
+                return $a['x'] <=> $b['x'];
+            });
+
+            // Detect section start/end and group headers + session anchor Y positions
+            $sessionAnchors = [];
+            $stopPage = false;
+
+            foreach ($items as $it) {
+                $t = $it['text'];
+                if (preg_match('/^7\.\s+Schedule/i', $t)) {
+                    $inSchedule = true;
+                    continue;
+                }
+                if ($inSchedule && preg_match('/^(8\.\s+Evaluation|9\.\s+Assessment)/i', $t)) {
+                    $inSchedule = false;
+                    $stopPage = true;
+                    break;
+                }
+                if (!$inSchedule) {
+                    continue;
+                }
+                // Group subheading (e.g. "Lecture Reguler", "Laboratory Reguler")
+                if ($it['x'] < 65.0 && !preg_match('/^(Session\/Mode|Related LO|Topics|References)$/i', $t)) {
+                    $groups[] = ['title' => $t, 'rows' => []];
+                    $currentGroupIdx = count($groups) - 1;
+                    continue;
+                }
+                // Session number in Session/Mode column
+                if ($it['x'] >= 55.0 && $it['x'] < 130.0 && preg_match('/^\d{1,2}$/', $t)) {
+                    $sessionAnchors[] = [
+                        'y' => $it['y'],
+                        'session' => $t,
+                        'group_idx' => $currentGroupIdx,
+                    ];
+                }
+            }
+
+            if (empty($sessionAnchors)) {
+                continue;
+            }
+
+            // Ensure a group exists if no explicit subheading was caught
+            if ($currentGroupIdx === null) {
+                $groups[] = ['title' => 'Schedule', 'rows' => []];
+                $currentGroupIdx = 0;
+            }
+
+            // Assign items to each session row based on Y interval
+            foreach ($sessionAnchors as $idx => $anchor) {
+                $yTop = $anchor['y'] + 4.0;
+                $yBottom = isset($sessionAnchors[$idx + 1]) ? ($sessionAnchors[$idx + 1]['y'] + 4.0) : -INF;
+                $gIdx = $anchor['group_idx'] ?? $currentGroupIdx;
+
+                $modeParts = [];
+                $loParts = [];
+                $topicParts = [];
+                $refParts = [];
+
+                foreach ($items as $it) {
+                    if ($it['y'] > $yTop || $it['y'] <= $yBottom) {
+                        continue;
+                    }
+                    $t = $it['text'];
+                    if (preg_match('/^(Session\/Mode|Related LO|Topics|References|7\.\s+Schedule)$/i', $t)) {
+                        continue;
+                    }
+                    if ($it['x'] < 65.0) {
+                        continue;
+                    }
+                    if ($it['x'] < 130.0) {
+                        if ($t !== $anchor['session']) {
+                            $modeParts[] = $t;
+                        }
+                    } elseif ($it['x'] < 185.0) {
+                        $loParts[] = $t;
+                    } elseif ($it['x'] < 430.0) {
+                        $topicParts[] = $t;
+                    } else {
+                        $refParts[] = $t;
+                    }
+                }
+
+                $groups[$gIdx]['rows'][] = [
+                    'session' => $anchor['session'],
+                    'mode' => trim(implode(' ', $modeParts)),
+                    'los' => $loParts,
+                    'topic_lines' => $topicParts,
+                    'references' => trim(implode(' ', $refParts)),
+                ];
+            }
+
+            if ($stopPage) {
+                break;
+            }
+        }
+
+        return array_values(array_filter($groups, fn ($g) => !empty($g['rows'])));
     }
 
     /**
@@ -1105,7 +1260,11 @@ class PageController extends Controller
             ->unique()
             ->all();
 
-        return view('questions.index', compact('questions', 'assignments', 'finalizedCourseKeys', 'hasDdps', 'coCourseIds'));
+        $draftByCourseKey = $questions
+            ->where('status', 'draft')
+            ->keyBy(fn($q) => $q->course_id . '-' . $q->class_type);
+
+        return view('questions.index', compact('questions', 'assignments', 'finalizedCourseKeys', 'hasDdps', 'coCourseIds', 'draftByCourseKey'));
     }
 
     public function createQuestion(Request $request)
@@ -1285,7 +1444,7 @@ class PageController extends Controller
         return redirect()->route('questions.index')->with('success', 'Exam questions submitted to SCC.');
     }
 
-    public function destroyQuestion(ExamQuestion $question)
+    public function deleteDraft(ExamQuestion $question)
     {
         abort_unless($question->lecturer_id === auth()->id(), 403, 'This is not your exam.');
         abort_unless($question->status === 'draft', 422, 'Only drafts can be deleted.');
@@ -1326,6 +1485,141 @@ class PageController extends Controller
         }
 
         return $info;
+    }
+
+    private function picExamHistoryFor(?int $courseId): array
+    {
+        if (!$courseId) {
+            return [];
+        }
+
+        $questions = ExamQuestion::with('lecturer')
+            ->where('course_id', $courseId)
+            ->orderByDesc('academic_period')
+            ->orderByDesc('updated_at')
+            ->get();
+
+        $assignments = CoursePicAssignment::with('lecturer')
+            ->where('course_id', $courseId)
+            ->whereNotNull('lecturer_id')
+            ->orderByDesc('academic_period')
+            ->orderBy('class_type')
+            ->get();
+
+        // Cache UTS/UAS detection from the DDPS header per academic_period
+        $ddpsExamKindByPeriod = [];
+        $periodsNeeded = $questions->pluck('academic_period')
+            ->merge($assignments->pluck('academic_period'))
+            ->filter()
+            ->unique();
+
+        foreach ($periodsNeeded as $period) {
+            $ddpsExamKindByPeriod[$period] = $this->detectExamKindForPeriod($period);
+        }
+
+        $formatClassType = static function (?string $type): string {
+            $type = (string) $type;
+            if (isset(CoursePicAssignment::CLASS_TYPES[$type])) {
+                return CoursePicAssignment::CLASS_TYPES[$type];
+            }
+            if (preg_match('/^(?:variant|var)_(\d+)$/i', $type, $m)) {
+                return 'Variant ' . $m[1];
+            }
+            return $type !== '' ? ucwords(str_replace('_', ' ', $type)) : '-';
+        };
+
+        $detectFromText = static function (?string $text): ?string {
+            $upper = strtoupper((string) $text);
+            if ($upper === '') {
+                return null;
+            }
+            if (preg_match('/\bUTS\b|TENGAH|\bMID(?:\s*TERM)?\b/', $upper)) {
+                return 'UTS';
+            }
+            if (preg_match('/\bUAS\b|AKHIR|\bFINAL\b/', $upper)) {
+                return 'UAS';
+            }
+            return null;
+        };
+
+        $history = [];
+        $seenAssignmentKeys = [];
+
+        foreach ($questions as $q) {
+            $period = $q->academic_period ?? '-';
+            $examType = $detectFromText($q->title) ?? ($ddpsExamKindByPeriod[$period] ?? null) ?? '-';
+            $seenKey = $period . '|' . $q->class_type . '|' . $q->lecturer_id;
+            $seenAssignmentKeys[$seenKey] = true;
+
+            $history[] = [
+                'academic_period' => $period,
+                'exam_type'       => $examType,
+                'class_label'     => $formatClassType($q->class_type),
+                'lecturer_id'     => $q->lecturer_id,
+                'lecturer_name'   => $q->lecturer?->name ?? '-',
+                'lecturer_code'   => $q->lecturer?->lecturer_code ?? '',
+                'exam_title'      => $q->title ?: 'Untitled draft',
+                'status_label'    => $q->statusLabel(),
+                'raw_status'      => $q->status,
+                'updated_at'      => ($q->finalized_at ?? $q->approved_at ?? $q->updated_at)?->format('d M Y') ?? '-',
+                'question_id'     => $q->id,
+            ];
+        }
+
+        foreach ($assignments as $a) {
+            $period = $a->academic_period ?? '-';
+            $seenKey = $period . '|' . $a->class_type . '|' . $a->lecturer_id;
+            if (isset($seenAssignmentKeys[$seenKey])) {
+                continue;
+            }
+
+            $history[] = [
+                'academic_period' => $period,
+                'exam_type'       => $ddpsExamKindByPeriod[$period] ?? '-',
+                'class_label'     => $formatClassType($a->class_type),
+                'lecturer_id'     => $a->lecturer_id,
+                'lecturer_name'   => $a->lecturer?->name ?? '-',
+                'lecturer_code'   => $a->lecturer?->lecturer_code ?? '',
+                'exam_title'      => 'No exam created yet',
+                'status_label'    => 'PIC Assigned',
+                'raw_status'      => 'assigned',
+                'updated_at'      => $a->updated_at?->format('d M Y') ?? '-',
+                'question_id'     => null,
+            ];
+        }
+
+        return $history;
+    }
+
+    private function detectExamKindForPeriod(string $period): ?string
+    {
+        $doc = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->latest('id')
+            ->first();
+
+        if (!$doc || !Storage::exists($doc->file_path)) {
+            return null;
+        }
+
+        try {
+            $ext = strtolower(pathinfo($doc->original_name, PATHINFO_EXTENSION));
+            $parsed = $this->parseDdpsFile(Storage::path($doc->file_path), $ext);
+            $examPeriod = strtoupper((string) ($parsed['header']['exam_period'] ?? ''));
+
+            if ($examPeriod !== '') {
+                if (preg_match('/\bUTS\b|TENGAH|\bMID\b/', $examPeriod)) {
+                    return 'UTS';
+                }
+                if (preg_match('/\bUAS\b|AKHIR|\bFINAL\b/', $examPeriod)) {
+                    return 'UAS';
+                }
+            }
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        return null;
     }
 
     private function ddpsContextFor(CoursePicAssignment $assignment): array
@@ -1580,7 +1874,12 @@ class PageController extends Controller
             }
         }
 
-        return view('questions.edit', compact('question', 'sections', 'coDocument', 'extractedCo'));
+        $ddps = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->latest('id')
+            ->first();
+
+        return view('questions.edit', compact('question', 'sections', 'ddps', 'coDocument', 'extractedCo'));
     }
 
     public function updateQuestion(Request $request, ExamQuestion $question)
@@ -1931,48 +2230,47 @@ class PageController extends Controller
             foreach ($section['questions'] as $j => $q) {
                 $m = $j + 1;
                 $hasSubqs = !empty($q['subquestions']);
+                $qPoints = (float) ($q['points'] ?? 0);
+                $totalPoints += $qPoints;
 
-                if ($q['question'] === '') {
+                $qTextPlain = trim(html_entity_decode(strip_tags((string) $q['question']), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                if ($qTextPlain === '' && !str_contains((string) $q['question'], '<img')) {
                     $errors[] = "Question {$n}.{$m} text cannot be empty.";
                 }
 
+                if (empty($q['lo'])) {
+                    $errors[] = "Question {$n}.{$m} needs at least one Learning Outcome (LO) selected.";
+                } elseif (!empty($section['lo']) && array_diff($q['lo'], $section['lo'])) {
+                    $errors[] = "Question {$n}.{$m} can only select LOs that are checked in Section {$n}.";
+                }
+
+                if ($qPoints <= 0) {
+                    $errors[] = "Question {$n}.{$m} points must be greater than 0.";
+                }
+
                 if ($hasSubqs) {
-                    // Points and LO can be on subquestions (or on question if subquestions don't define points)
                     $subqPointsTotal = 0;
-                    $allSubqsHavePoints = true;
                     foreach ($q['subquestions'] as $k => $sq) {
                         $sqNum = chr(97 + $k); // a, b, c...
                         $sqPoints = (float) ($sq['points'] ?? 0);
                         $subqPointsTotal += $sqPoints;
 
-                        if ($sq['text'] === '') {
+                        $sqTextPlain = trim(html_entity_decode(strip_tags((string) $sq['text']), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                        if ($sqTextPlain === '' && !str_contains((string) $sq['text'], '<img')) {
                             $errors[] = "Subquestion {$n}.{$m}.{$sqNum} text cannot be empty.";
                         }
                         if ($sqPoints <= 0) {
-                            $allSubqsHavePoints = false;
+                            $errors[] = "Subquestion {$n}.{$m}.{$sqNum} points cannot be empty or 0.";
                         }
-                        if (empty($sq['lo']) && empty($q['lo'])) {
+                        if (empty($sq['lo'])) {
                             $errors[] = "Subquestion {$n}.{$m}.{$sqNum} needs at least one Learning Outcome (LO) selected.";
+                        } elseif (!empty($q['lo']) && array_diff($sq['lo'], $q['lo'])) {
+                            $errors[] = "Subquestion {$n}.{$m}.{$sqNum} can only select LOs that are checked in Question {$n}.{$m}.";
                         }
                     }
 
-                    $qPoints = (float) ($q['points'] ?? 0);
-                    if ($subqPointsTotal > 0) {
-                        $totalPoints += $subqPointsTotal;
-                    } elseif ($qPoints > 0) {
-                        $totalPoints += $qPoints;
-                    } else {
-                        $errors[] = "Question {$n}.{$m} or its subquestions must have points greater than 0.";
-                    }
-                } else {
-                    $qPoints = (float) ($q['points'] ?? 0);
-                    $totalPoints += $qPoints;
-
-                    if (empty($q['lo'])) {
-                        $errors[] = "Question {$n}.{$m} needs at least one Learning Outcome (LO) selected.";
-                    }
-                    if ($qPoints <= 0) {
-                        $errors[] = "Question {$n}.{$m} points must be greater than 0.";
+                    if ($qPoints > 0 && round($subqPointsTotal, 2) != round($qPoints, 2)) {
+                        $errors[] = "Subquestions for Question {$n}.{$m} total {$subqPointsTotal} points, which must equal Question {$n}.{$m} points ({$qPoints}).";
                     }
                 }
             }

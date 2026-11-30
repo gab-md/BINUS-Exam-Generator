@@ -41,14 +41,17 @@ Route::middleware(['auth', 'password.changed', 'pic'])->group(function () {
         Route::get('/questions', [PageController::class, 'questions'])->name('questions.index');
         Route::get('/questions/create', [PageController::class, 'createQuestion'])->name('questions.create');
         Route::post('/questions', [PageController::class, 'storeQuestion'])->name('questions.store');
+        Route::delete('/questions/{question}/draft', [PageController::class, 'deleteDraft'])->whereNumber('question')->name('questions.draft.destroy');
         Route::post('questions/preview', [PageController::class, 'previewQuestion'])->name('questions.preview');
-        Route::delete('/questions/{question}', [PageController::class, 'destroyQuestion'])->whereNumber('question')->name('questions.destroy');
     });
 
     // Lecturer: Upload images in text editor
     Route::post('/questions/images', [QuestionImageController::class, 'store'])
         ->middleware('role:lecturer,lecturer_pic')
         ->name('questions.images.store');
+    Route::get('/storage/question-images/{filename}', [QuestionImageController::class, 'show'])
+        ->where('filename', '[A-Za-z0-9._-]+')
+        ->name('questions.images.show');
 
     // View one exam (lecturer: own exams; SCC/Deputy: everything submitted)
     Route::get('/questions/{question}', [PageController::class, 'showQuestion'])->whereNumber('question')->name('questions.show');

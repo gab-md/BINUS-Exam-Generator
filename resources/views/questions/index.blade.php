@@ -8,8 +8,11 @@
 <h3>Your PIC assignments</h3>
 <ul>
     @forelse($assignments as $assignment)
-        @php($key = $assignment->course_id . '-' . $assignment->class_type)
-        @php($hasCo = in_array($assignment->course_id, $coCourseIds, true))
+        @php
+            $key = $assignment->course_id . '-' . $assignment->class_type;
+            $hasCo = in_array($assignment->course_id, $coCourseIds, true);
+            $draftQuestion = $draftByCourseKey->get($key);
+        @endphp
         @if(in_array($key, $finalizedCourseKeys, true))
             <li>
                 {{ $assignment->label() }} - 
@@ -21,6 +24,11 @@
                 {{ $assignment->label() }} - 
                 <span style="color: #c53030; font-weight: bold;">Unavailable</span>
                 <span style="color: #666;">(Waiting for {{ implode(' & ', $missing) }} to be uploaded)</span>
+            </li>
+        @elseif($draftQuestion)
+            <li>
+                {{ $assignment->label() }} - 
+                <a href="{{ route('questions.create', ['draft' => $draftQuestion->id]) }}">Continue draft</a>
             </li>
         @else
             <li>
@@ -50,12 +58,11 @@
                         @else
                             <span style="color: #999;">Locked (Waiting for DDPS &amp; CO)</span>
                         @endif
-                        |
-                        <form method="POST" action="{{ route('questions.destroy', $question) }}" style="display:inline"
-                            onsubmit="return confirm('Delete this draft? This cannot be undone.');">
+                        &nbsp;|&nbsp;
+                        <form method="POST" action="{{ route('questions.draft.destroy', $question) }}" style="display: inline;" onsubmit="return confirm('Delete this draft? This cannot be undone.')">
                             @csrf
                             @method('DELETE')
-                            <button type="submit" style="background:none;border:none;padding:0;color:#c53030;cursor:pointer;text-decoration:underline;font:inherit;">Delete</button>
+                            <button type="submit" style="background:none;border:none;padding:0;color:#c53030;cursor:pointer;text-decoration:underline;font:inherit;">Delete draft</button>
                         </form>
                     @else
                         <a href="{{ route('questions.preview.saved', $question) }}" target="_blank">Preview</a>

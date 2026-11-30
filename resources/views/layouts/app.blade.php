@@ -65,7 +65,7 @@
     @if(session('success'))
         <p role="status"><strong>{{ session('success') }}</strong></p>
     @endif
-    @if(session('status'))
+    @if(session('status') && !request()->routeIs('login'))
         <p role="status"><strong>{{ session('status') }}</strong></p>
     @endif
     @if(session('error'))
