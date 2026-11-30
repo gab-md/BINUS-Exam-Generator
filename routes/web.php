@@ -43,6 +43,7 @@ Route::middleware(['auth', 'password.changed', 'pic'])->group(function () {
         Route::post('/questions', [PageController::class, 'storeQuestion'])->name('questions.store');
         Route::delete('/questions/{question}/draft', [PageController::class, 'deleteDraft'])->whereNumber('question')->name('questions.draft.destroy');
         Route::post('questions/preview', [PageController::class, 'previewQuestion'])->name('questions.preview');
+        Route::post('questions/preview/docx', [PageController::class, 'previewQuestionDocx'])->name('questions.preview.docx');
     });
 
     // Lecturer: Upload images in text editor
@@ -59,6 +60,9 @@ Route::middleware(['auth', 'password.changed', 'pic'])->group(function () {
     // Preview saved exam (lecturer for own exam, SCC/Deputy for all)
     Route::get('/questions/{question}/preview', [PageController::class, 'previewSavedQuestion'])
         ->whereNumber('question')->name('questions.preview.saved');
+
+    Route::get('/questions/{question}/preview/docx', [PageController::class, 'previewSavedQuestionDocx'])
+        ->whereNumber('question')->name('questions.preview.saved.docx');
 
     // SCC and Deputy can revise / update exam content
     Route::middleware('role:scc,deputy')->group(function () {

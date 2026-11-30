@@ -1796,6 +1796,55 @@ class PageController extends Controller
         ]);
     }
 
+    public function previewQuestionDocx(Request $request)
+    {
+        $assignments = $this->myAssignments();
+        $validated = $request->validate(array_merge([
+            'assignment_id' => ['required', 'integer', Rule::in($assignments->pluck('id')->all())],
+            'formula_pngs' => ['nullable', 'string', 'max:6000000'],
+        ], $this->contentRules()));
+
+        $assignment = $assignments->firstWhere('id', (int) $validated['assignment_id']);
+        $sections = $this->stripEmpty($this->readSections($request));
+        $pngs = json_decode($validated['formula_pngs'] ?? '', true);
+
+        return $this->renderExamDocx($assignment, $sections, is_array($pngs) ? $pngs : []);
+    }
+
+    public function previewSavedQuestionDocx(ExamQuestion $question)
+    {
+        abort_if($question->status === 'draft', 404);
+
+        $user = auth()->user();
+        if ($user->isLecturer() && $question->lecturer_id !== $user->id){
+            abort(403, 'Unauthorized to view preview for this exam.');
+        }
+
+        $assignment = CoursePicAssignment::with('course')
+            ->where('course_id', $question->course_id)
+            ->where('class_type', $question->class_type)
+            ->firstOrFail();
+
+        return $this->renderExamDocx($assignment, $question->sections());
+    }
+
+    private function renderExamDocx(CoursePicAssignment $assignment, array $sections, array $pngs = [])
+    {
+        [$item, $info] = $this->ddpsContextFor($assignment);
+        $header = ExamPaperPreview::header($item, $info, $this->campusesFor($item));
+
+        $sections = \App\Support\ExamPaperDocx::embedFormulaImages($sections, $pngs);
+        $paper = ExamPaperPreview::buildPaper($sections, [], Storage::disk('public')->path('question-images'));
+        $los = $this->loDescriptionsFor($assignment->course_id, ExamPaperPreview::usedLos($sections));
+
+        $docx = \App\Support\ExamPaperDocx::build($header, $paper, $los, $assignment->course->name ?? '', null);
+
+        return response($docx, 200, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'Content-Disposition' => 'attachment; filename="exam-preview.docx"',
+        ]);
+    }
+
     private function myAssignments()
     {
         $period = $this->currentAcademicPeriod();

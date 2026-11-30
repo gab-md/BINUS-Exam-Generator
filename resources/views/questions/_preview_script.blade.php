@@ -2,6 +2,7 @@
 <script>
 (function () {
     const PREVIEW_URL = @json(route('questions.preview'));
+    const DOCX_URL = @json(route('questions.preview.docx'));
     const MATHJAX_SRC = 'https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js';
     const PT_PER_EX = 4.31;
     let mathjaxReady = null;
@@ -32,14 +33,37 @@
         return { svg: svg.outerHTML, va: va * PT_PER_EX };
     }
 
+    function svgToPng(svgText){
+        const w = parseFloat((svgText.match(/\swidth="([\d.]+)pt"/) || [])[1]);
+        const h = parseFloat((svgText.match(/\sheight="([\d.]+)pt"/) || [])[1]);
+        if (!w || !h) return Promise.reject(new Error('no size'));
+        const scale = 4 * 96 / 72;
+        return new Promise(function (resolve, reject){
+            const img = new Image();
+            img.onload = function () {
+                const c = document.createElement('canvas');
+                c.width = Math.max(1, Math.round(w * scale));
+                c.height = Math.max(1, Math.round(h * scale));
+                c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                resolve({ png: c.toDataURL('image/png'), w: w, h: h });
+            };
+            img.onerror = function () { reject(new Error('svg render failed')); };
+            img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText.replace(/currentColor/g, '#000000'));
+        });
+    }
+
     document.addEventListener('click', async function (e){
-        const btn = e.target.closest('.js-preview');
+        const btn = e.target.closest('.js-preview, .js-preview-docx');
         if (!btn) return;
 
+        const asDocx = btn.classList.contains('js-preview-docx');
         const form = btn.form || btn.closest('form');
-        const win = window.open('', 'exam-preview');
-        if (!win) { alert('Please allow pop-ups for this site to see the preview.'); return; }
-        win.document.write('<p style="font-family:sans-serif">Generating preview…</p>');
+        let win = null;
+        if (!asDocx){
+            win = window.open('', 'exam-preview');
+            if (!win) { alert('Please allow pop-ups for this site to see the preview.'); return; }
+            win.document.write('<p style="font-family:sans-serif">Generating preview…</p>');
+        }
         btn.disabled = true;
 
         try {
@@ -63,17 +87,25 @@
                 try {
                     await loadMathJax();
                     latexSet.forEach(function (latex){
-                        try { svgs[latex] = formulaToSvg(latex); } catch (err) { /* skip this formula */ }
+                        try { svgs[latex] = formulaToSvg(latex); } catch (err) {  }
                     });
-                } catch (err){ /* no MathJax: fall back to LaTeX text */ }
+                } catch (err){  }
             }
 
             const data = new FormData(form);
-            data.set('formula_svgs', JSON.stringify(svgs));
+            if (asDocx){
+                const pngs = {};
+                for (const latex of Object.keys(svgs)){
+                    try { pngs[latex] = await svgToPng(svgs[latex].svg); } catch (err) {  }
+                }
+                data.set('formula_pngs', JSON.stringify(pngs));
+            } else{
+                data.set('formula_svgs', JSON.stringify(svgs));
+            }
             const f = document.createElement('form');
             f.method = 'POST';
-            f.action = PREVIEW_URL;
-            f.target = 'exam-preview';
+            f.action = asDocx ? DOCX_URL : PREVIEW_URL;
+            if (!asDocx) f.target = 'exam-preview';
             f.style.display = 'none';
             for (const pair of data.entries()){
                 if (typeof pair[1] !== 'string') continue;

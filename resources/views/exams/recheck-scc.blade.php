@@ -29,6 +29,7 @@
                             <button type="submit">Generate</button>
                         </form>
                     @endif
+                    <a href="{{ route('questions.preview.saved.docx', $question) }}">Word</a>
                 </td>
             </tr>
         @empty
@@ -59,6 +60,7 @@
                         @csrf
                         <button type="submit">Approve</button>
                     </form>
+                    <a href="{{ route('questions.preview.saved.docx', $question) }}">Word</a>
                 </td>
             </tr>
         @empty
