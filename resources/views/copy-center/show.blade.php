@@ -5,6 +5,12 @@
 @section('content')
 <h2>Copy Center</h2>
 <p>Status: <strong>{{ $job->statusLabel() }}</strong></p>
+<p>
+    <a href="{{ route('copy-center.index') }}">← Back to Copy Center</a>
+    @if($job->examQuestion)
+        &nbsp;|&nbsp; <a href="{{ route('questions.preview.saved', $job->examQuestion) }}" target="_blank">Preview</a>
+    @endif
+</p>
 
 @include('questions._exam')
 <hr>

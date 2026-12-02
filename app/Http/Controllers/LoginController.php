@@ -30,7 +30,17 @@ class LoginController extends Controller
 
         $user = Auth::user();
 
+        if ($user->isLecturer() && !$user->isPic()){
+            Auth::logout();
+            return back()->withErrors(['email' => self::NON_PIC_MESSAGE])->onlyInput('email');
+        }
+
         $request->session()->regenerate();
+
+        $markerFile = storage_path('framework/server_started_at');
+        if (file_exists($markerFile)) {
+            $request->session()->put('server_started_at', (int) @file_get_contents($markerFile));
+        }
 
         if ($user->must_change_password) {
             return redirect()->route('password.change.form');

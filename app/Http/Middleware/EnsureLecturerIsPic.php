@@ -17,6 +17,16 @@ class EnsureLecturerIsPic
 {
     public function handle(Request $request, Closure $next): Response
     {
+        $user = $request->user();
+
+        if ($user && $user->isLecturer() && !$user->isPic()){
+            Auth::logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+
+            return redirect()->route('login')->withErrors(['email' => LoginController::NON_PIC_MESSAGE]);
+        }
+
         return $next($request);
     }
 }

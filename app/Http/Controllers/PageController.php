@@ -12,6 +12,7 @@ use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use App\Support\ExamPaperPreview;
 
 class PageController extends Controller
 {
@@ -24,25 +25,96 @@ class PageController extends Controller
         };
     }
 
+    public function currentAcademicPeriod(): string
+    {
+        if (request()->filled('academic_period')) {
+            $period = (string) request('academic_period');
+            session(['academic_period' => $period]);
+
+            return $period;
+        }
+
+        if (session()->has('academic_period')) {
+            return session('academic_period');
+        }
+
+        $serverNow = now();
+        $month = (int) $serverNow->format('n');
+        $year = (int) $serverNow->format('Y');
+
+        if ($month >= 3 && $month <= 8) {
+            $curSem = 'Genap';
+            $curAy = ($year - 1) . '/' . $year;
+        } else {
+            $curSem = 'Ganjil';
+            $curAy = ($month >= 9) ? $year . '/' . ($year + 1) : ($year - 1) . '/' . $year;
+        }
+
+        return "Semester {$curSem} {$curAy}";
+    }
+
     public function documents()
     {
         $user = auth()->user();
-        $query = ExamDocument::with(['course', 'uploader'])->latest();
+        $period = $this->currentAcademicPeriod();
+        $query = ExamDocument::with(['course', 'uploader'])
+            ->where('academic_period', $period)
+            ->latest();
 
         if ($user->role === 'scc') {
-            // SCC only views DDPS
-            $query->where('type', 'DDPS');
+            // SCC views DDPS, plus any documents uploaded by themselves (or of types SCC uploads: CO, EXAM_SCHEDULE)
+            $query->where(function ($q) use ($user) {
+                $q->where('type', 'DDPS')
+                  ->orWhere('uploaded_by', $user->id)
+                  ->orWhereIn('type', ['CO', 'EXAM_SCHEDULE']);
+            });
+        } elseif ($user->role === 'deputy') {
+            // Deputy views DDPS and MEETING_LIST, plus any documents uploaded by themselves
+            $query->where(function ($q) use ($user) {
+                $q->where('uploaded_by', $user->id)
+                  ->orWhereIn('type', ['DDPS', 'MEETING_LIST']);
+            });
         } elseif ($user->isLecturer()) {
-            // Lecturers view Course Outline (CO)
-            $query->where('type', 'CO');
+            // Lecturers view Course Outline (CO) strictly for courses where they are CURRENTLY assigned as PIC in this period
+            $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
+                ->where('academic_period', $period)
+                ->pluck('course_id')
+                ->unique()
+                ->filter();
+
+            // DDPS can be viewed by all lecturers
+            $query->where(function ($q) use ($assignedCourseIds){
+                $q->where('type', 'DDPS')
+                ->orWhere(function ($q2) use ($assignedCourseIds){
+                    $q2->where('type', 'CO')->whereIn('course_id', $assignedCourseIds);
+                });
+            });
         }
 
         $documents = $query->get();
         $uploadTypes = $this->uploadTypesFor($user->role);
         $courses = Course::orderBy('name')->get();
-        $currentDdpsId = ExamDocument::where('type', 'DDPS')->latest('id')->value('id');
+        $currentDdpsId = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->latest('id')
+            ->value('id');
 
-        return view('documents.index', compact('documents', 'uploadTypes', 'courses', 'currentDdpsId'));
+        // Upload history per document
+        $history = $documents->sortByDesc('id')
+            ->groupBy(fn ($d) => $d->type . '-' . ($d->course_id ?? 0))
+            ->map(fn ($group) => $group->take(10)->values()->map(fn ($d) => [
+                'id' => $d->id,
+                'name' => $d->original_name,
+                'uploaded_at' => $d->created_at->toIso8601String(),
+                'view_url' => route('documents.view', $d),
+                'download_url' => route('documents.download', $d),
+            ]));
+
+        $documents = $documents
+            ->filter(fn ($d) => $d->id === $history[$d->type . '-' . ($d->course_id ?? 0)][0]['id'])
+            ->values();
+
+        return view('documents.index', compact('documents', 'uploadTypes', 'courses', 'currentDdpsId', 'history'));
     }
 
     public function uploadDocument(Request $request)
@@ -56,11 +128,35 @@ class PageController extends Controller
         ]);
 
         $file = $request->file('file');
-        $hadDdps = $validated['type'] === 'DDPS' && ExamDocument::where('type', 'DDPS')->exists();
+        $period = $this->currentAcademicPeriod();
+        $courseId = $validated['course_id'] ?? null;
+
+        // If it's a CO document and course_id wasn't manually selected, or if user uploaded PDF:
+        // try to auto-detect course from the PDF content if possible
+        if ($validated['type'] === 'CO') {
+            $ext = strtolower($file->getClientOriginalExtension());
+            if ($ext === 'pdf') {
+                $extractedCo = $this->parseCourseOutlinePdf($file->getRealPath());
+                if (!$courseId && !empty($extractedCo['course_name'])) {
+                    // Match course by name from database
+                    $matchedCourse = Course::where('name', 'like', '%' . trim($extractedCo['course_name']) . '%')
+                        ->orWhere('name', trim($extractedCo['course_name']))
+                        ->first();
+                    if ($matchedCourse) {
+                        $courseId = $matchedCourse->id;
+                    }
+                }
+            }
+        }
+
+        $hadDdps = $validated['type'] === 'DDPS' && ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->exists();
 
         ExamDocument::create([
             'type' => $validated['type'],
-            'course_id' => $validated['type'] === 'CO' ? ($validated['course_id'] ?? null) : null,
+            'academic_period' => $period,
+            'course_id' => $validated['type'] === 'CO' ? $courseId : null,
             'title' => null,
             'file_path' => $file->store('documents'),
             'original_name' => $file->getClientOriginalName(),
@@ -68,6 +164,13 @@ class PageController extends Controller
         ]);
 
         if ($validated['type'] === 'DDPS') {
+            // Automatically extract coordinator lecturers and class variants from the DDPS file
+            try {
+                $this->syncDdpsVariants();
+            } catch (\Throwable $e) {
+                // Silently allow upload to proceed if sync encounters issue
+            }
+
             $this->notifyLecturers($hadDdps
                 ? 'The DDPS has been updated by the Deputy. Please check the latest version in Documents.'
                 : 'The Deputy has uploaded the DDPS. Please check it in Documents.');
@@ -80,10 +183,28 @@ class PageController extends Controller
     {
         $user = auth()->user();
         if ($user->role === 'scc') {
-            abort_unless($document->type === 'DDPS', 403, 'SCC can only view DDPS documents.');
-        } elseif ($user->isLecturer()) {
-            abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO documents.');
+            abort_unless($document->type === 'DDPS' || $document->uploaded_by === $user->id || in_array($document->type, ['CO', 'EXAM_SCHEDULE'], true), 403, 'You do not have permission to view this document.');
+        } elseif ($user->role === 'deputy') {
+            abort_unless($document->uploaded_by === $user->id || in_array($document->type, ['DDPS', 'MEETING_LIST'], true), 403, 'You do not have permission to view this document.');
+        } elseif ($user->isLecturer()){
+            if ($document->type !== 'DDPS'){
+                abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO and DDPS documents.');
+                $period = $this->currentAcademicPeriod();
+                $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
+                    ->where('academic_period', $period)
+                    ->pluck('course_id')
+                    ->unique()
+                    ->filter();
+                abort_unless($assignedCourseIds->contains($document->course_id), 403, 'You can only view Course Outlines for courses you are currently assigned as PIC.');
+            }
         }
+
+        // Only the newest document for its academic period can be viewed
+        $latestId = ExamDocument::where('type', $document->type)
+            ->where('course_id', $document->course_id)
+            ->where('academic_period', $document->academic_period)
+            ->max('id');
+        abort_unless((int) $document->id === (int) $latestId, 403, 'Only the latest document can be viewed.');
 
         abort_unless(Storage::exists($document->file_path), 404, 'The file is missing from storage.');
 
@@ -101,25 +222,422 @@ class PageController extends Controller
             }
         }
 
+        // If it's a Course Outline (CO) PDF, parse and display Learning Outcomes, Assessment Rubric, Topics, and Schedule
+        if ($document->type === 'CO') {
+            $ext = strtolower(pathinfo($document->original_name, PATHINFO_EXTENSION));
+            if ($ext === 'pdf') {
+                $extractedCo = $this->parseCourseOutlinePdf(Storage::path($document->file_path));
+                return response()->view('documents.co-view', [
+                    'document' => $document,
+                    'courseInfo' => $extractedCo['info'] ?? [],
+                    'los' => $extractedCo['los'] ?? [],
+                    'rubrics' => $extractedCo['rubrics'] ?? [],
+                    'topics' => $extractedCo['topics'] ?? [],
+                    'coSchedule' => $extractedCo['schedule'] ?? [],
+                    'picExamHistory' => $this->picExamHistoryFor($document->course_id),
+                ]);
+            }
+        }
+
         return Storage::response($document->file_path, $document->original_name);
+    }
+
+    private function parseCourseOutlinePdf(string $fullPath): array
+    {
+        $info = [
+            'course_code' => '',
+            'course_name' => '',
+            'study_program' => '',
+            'description' => '',
+        ];
+        $los = [];
+        $rubrics = [];
+        $topics = [];
+        $schedule = [];
+
+        try {
+            if (class_exists(\Smalot\PdfParser\Parser::class) && file_exists($fullPath)) {
+                $parser = new \Smalot\PdfParser\Parser();
+                $pdf = $parser->parseFile($fullPath);
+                $text = $pdf->getText();
+
+                // 1. Extract Course Code and Course Name
+                if (preg_match('/(?:Course Outline\s+)?([A-Z]{4}\d{7})\s*[-–—]?\s*([^\n\r\|]+)/i', $text, $m)) {
+                    $info['course_code'] = trim($m[1]);
+                    $info['course_name'] = trim($m[2]);
+                }
+
+                // 2. Study Program
+                if (preg_match('/Study Program\s+([^\n\r]+)/i', $text, $sp)) {
+                    $info['study_program'] = trim($sp[1]);
+                }
+
+                // 3. Course Description
+                if (preg_match('/Course Description\s*(.*?)(?:\d+\.\s+Student Outcomes|\Z)/is', $text, $desc)) {
+                    $info['description'] = trim(preg_replace('/\s+/', ' ', $desc[1]));
+                }
+
+                // 3b. Topics (Section 3. Topics)
+                if (preg_match('/3\.\s+Topics\s*(.*?)(?:\d+\.\s+Learning|\Z)/is', $text, $topSec)) {
+                    $rawTop = preg_replace('/(?:Course Outline\s+[^\n\r]+|FM\s*-\s*BINUS[^\n\r]+|Study Program[^\n\r]+Bina Nusantara University)/iu', '', $topSec[1]);
+                    $lines = preg_split('/[\r\n]+/', $rawTop);
+                    foreach ($lines as $line) {
+                        $clean = trim(preg_replace('/^[•\-\*\x{00A0}\s]+/u', '', $line));
+                        if ($clean !== '' && !preg_match('/^3\.\s*Topics$/i', $clean)) {
+                            $topics[] = $clean;
+                        }
+                    }
+                }
+
+                // 4. Learning Outcomes (LO)
+                if (preg_match('/Learning Outcomes\s*(?:On successful completion[^\n\r]*)?(.*?)(?:\d+\.\s+Teaching|5\.|\Z)/is', $text, $loSec)) {
+                    preg_match_all('/(?:•|\*|-)?\s*(LO\s*\d+)\s*[:\-–]\s*([^\n\r]+)/i', $loSec[1], $loMatches, PREG_SET_ORDER);
+                    foreach ($loMatches as $lm) {
+                        $los[] = [
+                            'code' => trim($lm[1]),
+                            'description' => trim($lm[2]),
+                        ];
+                    }
+                }
+
+                // 5. Assessment Rubric & 7. Schedule
+                $pages = $pdf->getPages();
+                $rubrics = $this->parseCoRubricsFromPages($pages);
+                $schedule = $this->parseCoScheduleFromPages($pages);
+
+                // Fallback regex parsing if coordinate-based extraction found no rows
+                if (empty($rubrics)) {
+                    $rubricMatches = preg_split('/(?=\bLO\s*\d+\s*\n\s*\d+\.\d+\.)/i', $text);
+                    foreach ($rubricMatches as $part) {
+                        $part = trim($part);
+                        if (!preg_match('/^LO\s*(\d+)\s*\n\s*(\d+\.\d+\..*)$/is', $part, $m)) {
+                            continue;
+                        }
+                        $lo = 'LO ' . $m[1];
+                        $body = $m[2];
+
+                        if (preg_match('/^(.*?)(?=\n\s*(?:The explanation|Explanation is|The distinction|The identification|The constructed|The\b|Explanation\b))/is', $body, $indMatch)) {
+                            $indicator = preg_replace('/\s+/', ' ', trim($indMatch[1]));
+                            $desc = trim(substr($body, strlen($indMatch[0])));
+                        } else {
+                            $lines = explode("\n", $body);
+                            $indicator = preg_replace('/\s+/', ' ', trim($lines[0]));
+                            $desc = trim(implode("\n", array_slice($lines, 1)));
+                        }
+
+                        $descLines = array_filter(explode("\n", $desc), function ($l) {
+                            $lt = trim($l);
+                            return !preg_match('/^(Course Outline|FM - BINUS|Study Program|Assessment Activity|THEORY:|LAB:|8\.\s+Evaluation|9\.\s+Assessment)/i', $lt);
+                        });
+                        $cleanDesc = preg_replace('/\s+/', ' ', trim(implode(' ', $descLines)));
+
+                        $rubrics[] = [
+                            'lo' => $lo,
+                            'indicator' => $indicator,
+                            'excellent' => '',
+                            'good' => '',
+                            'average' => '',
+                            'poor' => '',
+                            'proficiency_summary' => $cleanDesc,
+                        ];
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            // Silently fallback if PDF is scanned or malformed
+        }
+
+        return [
+            'course_name' => $info['course_name'],
+            'course_code' => $info['course_code'],
+            'info' => $info,
+            'los' => $los,
+            'rubrics' => $rubrics,
+            'topics' => $topics,
+            'schedule' => $schedule,
+        ];
+    }
+
+    /**
+     * Extract Section 7 (Schedule) grouped by Lecture/Lab type using PDF text coordinates.
+     */
+    private function parseCoScheduleFromPages(array $pages): array
+    {
+        $groups = [];
+        $currentGroupIdx = null;
+        $inSchedule = false;
+
+        foreach ($pages as $page) {
+            try {
+                $dataTm = $page->getDataTm();
+            } catch (\Throwable $e) {
+                continue;
+            }
+
+            $items = [];
+            foreach ($dataTm as $entry) {
+                $x = (float) ($entry[0][4] ?? 0);
+                $y = (float) ($entry[0][5] ?? 0);
+                $txt = trim(str_replace("\xC2\xA0", ' ', (string) ($entry[1] ?? '')));
+                if ($txt === '' || $y > 780.0 || $y < 40.0) {
+                    continue;
+                }
+                if (preg_match('/^(Course Outline|FM\s*-\s*BINUS|Study Program\s+.+Bina Nusantara University)/iu', $txt)) {
+                    continue;
+                }
+                $items[] = ['x' => $x, 'y' => $y, 'text' => $txt];
+            }
+
+            // Sort top-to-bottom (Y desc), then left-to-right (X asc)
+            usort($items, function ($a, $b) {
+                if (abs($a['y'] - $b['y']) > 2.5) {
+                    return $b['y'] <=> $a['y'];
+                }
+                return $a['x'] <=> $b['x'];
+            });
+
+            // Detect section start/end and group headers + session anchor Y positions
+            $sessionAnchors = [];
+            $stopPage = false;
+
+            foreach ($items as $it) {
+                $t = $it['text'];
+                if (preg_match('/^7\.\s+Schedule/i', $t)) {
+                    $inSchedule = true;
+                    continue;
+                }
+                if ($inSchedule && preg_match('/^(8\.\s+Evaluation|9\.\s+Assessment)/i', $t)) {
+                    $inSchedule = false;
+                    $stopPage = true;
+                    break;
+                }
+                if (!$inSchedule) {
+                    continue;
+                }
+                // Group subheading (e.g. "Lecture Reguler", "Laboratory Reguler")
+                if ($it['x'] < 65.0 && !preg_match('/^(Session\/Mode|Related LO|Topics|References)$/i', $t)) {
+                    $groups[] = ['title' => $t, 'rows' => []];
+                    $currentGroupIdx = count($groups) - 1;
+                    continue;
+                }
+                // Session number in Session/Mode column
+                if ($it['x'] >= 55.0 && $it['x'] < 130.0 && preg_match('/^\d{1,2}$/', $t)) {
+                    $sessionAnchors[] = [
+                        'y' => $it['y'],
+                        'session' => $t,
+                        'group_idx' => $currentGroupIdx,
+                    ];
+                }
+            }
+
+            if (empty($sessionAnchors)) {
+                continue;
+            }
+
+            // Ensure a group exists if no explicit subheading was caught
+            if ($currentGroupIdx === null) {
+                $groups[] = ['title' => 'Schedule', 'rows' => []];
+                $currentGroupIdx = 0;
+            }
+
+            // Assign items to each session row based on Y interval
+            foreach ($sessionAnchors as $idx => $anchor) {
+                $yTop = $anchor['y'] + 4.0;
+                $yBottom = isset($sessionAnchors[$idx + 1]) ? ($sessionAnchors[$idx + 1]['y'] + 4.0) : -INF;
+                $gIdx = $anchor['group_idx'] ?? $currentGroupIdx;
+
+                $modeParts = [];
+                $loParts = [];
+                $topicParts = [];
+                $refParts = [];
+
+                foreach ($items as $it) {
+                    if ($it['y'] > $yTop || $it['y'] <= $yBottom) {
+                        continue;
+                    }
+                    $t = $it['text'];
+                    if (preg_match('/^(Session\/Mode|Related LO|Topics|References|7\.\s+Schedule)$/i', $t)) {
+                        continue;
+                    }
+                    if ($it['x'] < 65.0) {
+                        continue;
+                    }
+                    if ($it['x'] < 130.0) {
+                        if ($t !== $anchor['session']) {
+                            $modeParts[] = $t;
+                        }
+                    } elseif ($it['x'] < 185.0) {
+                        $loParts[] = $t;
+                    } elseif ($it['x'] < 430.0) {
+                        $topicParts[] = $t;
+                    } else {
+                        $refParts[] = $t;
+                    }
+                }
+
+                $groups[$gIdx]['rows'][] = [
+                    'session' => $anchor['session'],
+                    'mode' => trim(implode(' ', $modeParts)),
+                    'los' => $loParts,
+                    'topic_lines' => $topicParts,
+                    'references' => trim(implode(' ', $refParts)),
+                ];
+            }
+
+            if ($stopPage) {
+                break;
+            }
+        }
+
+        return array_values(array_filter($groups, fn ($g) => !empty($g['rows'])));
+    }
+
+    /**
+     * Extract Assessment Rubric rows split into LO, Indicators, and 4 Proficiency Level columns
+     * using PDF text coordinates (getDataTm).
+     */
+    private function parseCoRubricsFromPages(array $pages): array
+    {
+        $rubrics = [];
+        $inRubric = false;
+        $colBounds = [
+            'ind_min'  => 91.0,
+            'exc_min'  => 265.0,
+            'good_min' => 343.0,
+            'avg_min'  => 417.0,
+            'poor_min' => 495.0,
+        ];
+
+        foreach ($pages as $page) {
+            $pageText = $page->getText();
+            if (!$inRubric && stripos($pageText, 'Assessment Rubric') === false) {
+                continue;
+            }
+
+            $tm = $page->getDataTm();
+            if (empty($tm)) {
+                continue;
+            }
+
+            $headerBottomY = null;
+            if (stripos($pageText, 'Assessment Rubric') !== false) {
+                $inRubric = true;
+                foreach ($tm as $item) {
+                    $t = trim($item[1]);
+                    $x = (float) $item[0][4];
+                    $y = (float) $item[0][5];
+                    if (strcasecmp($t, 'Excellent') === 0) $colBounds['exc_min'] = $x - 20;
+                    if (strcasecmp($t, 'Good') === 0) $colBounds['good_min'] = $x - 25;
+                    if (strcasecmp($t, 'Average') === 0) $colBounds['avg_min'] = $x - 20;
+                    if (strcasecmp($t, 'Poor') === 0) $colBounds['poor_min'] = $x - 25;
+                    if (preg_match('/^\(85\s*-\s*100\)$|^\(<=\s*64\)$/i', $t)) {
+                        $headerBottomY = $headerBottomY === null ? $y : min($headerBottomY, $y);
+                    }
+                }
+            }
+
+            $items = [];
+            $rowStarts = [];
+            foreach ($tm as $item) {
+                $t = trim($item[1]);
+                if ($t === '') {
+                    continue;
+                }
+                $x = (float) $item[0][4];
+                $y = (float) $item[0][5];
+
+                if ($y > 760 || $y < 60) {
+                    continue;
+                }
+                if ($headerBottomY !== null && $y >= $headerBottomY - 5) {
+                    continue;
+                }
+                if (preg_match('/^(Course Outline|FM - BINUS|Study Program|Prepared by|Approved by|Checked by|Acknowledged by|Subject Master|Subject Content|Head of Program)/i', $t)) {
+                    continue;
+                }
+
+                if ($x >= $colBounds['ind_min'] && $x < $colBounds['exc_min'] && preg_match('/^\d+\.\d+\./', $t)) {
+                    $rowStarts[] = $y;
+                }
+                $items[] = ['x' => $x, 'y' => $y, 'text' => $t];
+            }
+
+            if (empty($rowStarts)) {
+                continue;
+            }
+
+            rsort($rowStarts);
+            $uniqueStarts = [];
+            foreach ($rowStarts as $ry) {
+                if (empty($uniqueStarts) || abs(end($uniqueStarts) - $ry) > 8) {
+                    $uniqueStarts[] = $ry;
+                }
+            }
+
+            foreach ($uniqueStarts as $idx => $topY) {
+                $maxY = $topY + 6;
+                $minY = isset($uniqueStarts[$idx + 1]) ? ($uniqueStarts[$idx + 1] + 6) : 55;
+
+                $rowItems = array_filter($items, fn($it) => $it['y'] <= $maxY && $it['y'] > $minY);
+                usort($rowItems, fn($a, $b) => ($b['y'] <=> $a['y']) ?: ($a['x'] <=> $b['x']));
+
+                $cols = ['lo' => [], 'indicator' => [], 'excellent' => [], 'good' => [], 'average' => [], 'poor' => []];
+                foreach ($rowItems as $it) {
+                    $x = $it['x'];
+                    if ($x < $colBounds['ind_min']) {
+                        $cols['lo'][] = $it['text'];
+                    } elseif ($x < $colBounds['exc_min']) {
+                        $cols['indicator'][] = $it['text'];
+                    } elseif ($x < $colBounds['good_min']) {
+                        $cols['excellent'][] = $it['text'];
+                    } elseif ($x < $colBounds['avg_min']) {
+                        $cols['good'][] = $it['text'];
+                    } elseif ($x < $colBounds['poor_min']) {
+                        $cols['average'][] = $it['text'];
+                    } else {
+                        $cols['poor'][] = $it['text'];
+                    }
+                }
+
+                $lo = preg_replace('/\s+/', ' ', trim(implode(' ', $cols['lo'])));
+                $indicator = preg_replace('/\s+/', ' ', trim(implode(' ', $cols['indicator'])));
+                if ($indicator !== '') {
+                    $excellent = preg_replace('/\s+/', ' ', trim(implode(' ', $cols['excellent'])));
+                    $good      = preg_replace('/\s+/', ' ', trim(implode(' ', $cols['good'])));
+                    $average   = preg_replace('/\s+/', ' ', trim(implode(' ', $cols['average'])));
+                    $poor      = preg_replace('/\s+/', ' ', trim(implode(' ', $cols['poor'])));
+
+                    $rubrics[] = [
+                        'lo'                  => $lo,
+                        'indicator'           => $indicator,
+                        'excellent'           => $excellent,
+                        'good'                => $good,
+                        'average'             => $average,
+                        'poor'                => $poor,
+                        'proficiency_summary' => trim(implode(' | ', array_filter([$excellent, $good, $average, $poor]))),
+                    ];
+                }
+            }
+        }
+
+        return $rubrics;
     }
 
     private function parseDdpsFile(string $fullPath, string $ext): array
     {
         $schedule = [];
         $meta = [];
+        $header = [];
 
-        try {
-            if ($ext === 'xlsx' || $ext === 'xls') {
-                if (class_exists(\PhpOffice\PhpSpreadsheet\IOFactory::class)) {
+        try{
+            if ($ext === 'xlsx' || $ext === 'xls'){
+                if (class_exists(\PhpOffice\PhpSpreadsheet\IOFactory::class)){
                     $reader = \PhpOffice\PhpSpreadsheet\IOFactory::createReaderForFile($fullPath);
                     $spreadsheet = $reader->load($fullPath);
-                    
-                    // The sheet should always be called "DDPS"
+
                     $sheet = $spreadsheet->getSheetByName('DDPS');
-                    if (!$sheet) {
-                        // Fallback case-insensitive check
-                        foreach ($spreadsheet->getSheetNames() as $sName) {
+                    if (!$sheet){
+                        foreach ($spreadsheet->getSheetNames() as $sName){
                             if (strtoupper(trim($sName)) === 'DDPS') {
                                 $sheet = $spreadsheet->getSheetByName($sName);
                                 break;
@@ -127,26 +645,37 @@ class PageController extends Controller
                         }
                     }
 
-                    if ($sheet) {
+                    if ($sheet){
                         $highestRow = $sheet->getHighestDataRow();
 
-                        for ($r = 1; $r <= $highestRow; $r++) {
+                        // Title lines at the top
+                        $headerRows = [];
+                        for ($r = 1; $r <= min(15, $highestRow); $r++){
+                            $headerRows[] = array_map(
+                                fn ($c) => trim((string) $sheet->getCell("$c$r")->getValue()),
+                                ['A', 'B', 'C', 'D', 'E', 'F']
+                            );
+                        }
+                        $header = $this->ddpsHeaderInfo($headerRows);
+
+                        for ($r = 1; $r <= $highestRow; $r++){
                             $noVal = trim((string)$sheet->getCell("A$r")->getValue());
-                            
-                            // Check if this row is an exam item row (No is numeric, e.g. 1, 2, 3...)
-                            if (is_numeric($noVal)) {
+
+                            if (is_numeric($noVal)){
                                 $courseCode = trim((string)$sheet->getCell("E$r")->getValue());
                                 $courseName = trim((string)$sheet->getCell("F$r")->getValue());
-                                
-                                if ($courseCode !== '' || $courseName !== '') {
+
+                                if ($courseCode !== '' || $courseName !== ''){
                                     $coordCode = trim((string)$sheet->getCell("H$r")->getValue());
                                     $coordName = trim((string)$sheet->getCell("I$r")->getValue());
                                     $coordinator = trim($coordCode . ($coordCode && $coordName ? ' - ' : '') . $coordName);
 
                                     $classVariant = trim((string)$sheet->getCell("G$r")->getValue());
-                                    if ($classVariant === '') {
+                                    if ($classVariant === ''){
                                         $classVariant = 'Regular';
                                     }
+
+                                    $yn = fn (string $col) => strtoupper(trim((string) $sheet->getCell("$col$r")->getValue())) === 'Y';
 
                                     $schedule[] = [
                                         'no'            => (int) $noVal,
@@ -158,34 +687,48 @@ class PageController extends Controller
                                         'class_variant' => $classVariant,
                                         'coordinator'   => $coordinator ?: '-',
                                         'room_type'     => trim((string)$sheet->getCell("J$r")->getValue()) ?: '-',
+
+                                        'flags' => [
+                                            'onsite' => $yn('K'), 'take_home' => $yn('L'), 'submit_project' => $yn('M'), 'online' => $yn('N'),
+                                            'closed_book' => $yn('O'), 'open_book' => $yn('P'), 'open_ebook' => $yn('Q'), 'oral' => $yn('R'), 'open_notes' => $yn('S'),
+                                            'booklet' => $yn('U'), 'calculator' => $yn('V'), 'dictionary' => $yn('W'),
+                                            'laptop' => $yn('X'), 'tablet' => $yn('Y'), 'smartphone' => $yn('Z'),
+                                        ],
+                                        'notes_sheets'  => trim((string)$sheet->getCell("T$r")->getValue()),
+                                        'drawing_size'  => trim((string)$sheet->getCell("AA$r")->getValue()),
                                     ];
                                 }
                             }
                         }
                     }
                 }
-            } elseif ($ext === 'csv' || $ext === 'txt') {
+            } elseif ($ext === 'csv' || $ext === 'txt'){
                 $lines = file($fullPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
                 $isDdpsSection = false;
+                $headerRows = [];
 
-                foreach ($lines as $line) {
+                foreach ($lines as $line){
                     $row = str_getcsv($line);
                     if (empty($row)) continue;
 
                     $firstCol = trim($row[0] ?? '');
-                    if (str_contains($firstCol, 'DAFTAR DOSEN PEMBUAT SOAL (DDPS)')) {
+                    if (!is_numeric($firstCol) && count($headerRows) < 15){
+                        $headerRows[] = array_map('trim', $row);
+                    }
+                    if (str_contains($firstCol, 'DAFTAR DOSEN PEMBUAT SOAL (DDPS)')){
                         $isDdpsSection = true;
                         continue;
                     }
 
-                    // In CSV/txt, detect when DDPS schedule starts with numeric "No"
-                    if (($isDdpsSection || count($row) >= 9) && is_numeric($firstCol)) {
+                    // Detects when DDPS schedule starts with numeric "No"
+                    if (($isDdpsSection || count($row) >= 9) && is_numeric($firstCol)){
                         $courseCode = trim($row[4] ?? '-');
                         $courseName = trim($row[5] ?? '-');
                         $coordCode = trim($row[7] ?? '');
                         $coordName = trim($row[8] ?? '');
                         $coordinator = trim($coordCode . ($coordCode && $coordName ? ' - ' : '') . $coordName);
                         $classVariant = trim($row[6] ?? '');
+                        $yn = fn (int $i) => strtoupper(trim($row[$i] ?? '')) === 'Y';
 
                         $schedule[] = [
                             'no'            => (int) $firstCol,
@@ -197,24 +740,44 @@ class PageController extends Controller
                             'class_variant' => $classVariant !== '' ? $classVariant : 'Regular',
                             'coordinator'   => $coordinator ?: '-',
                             'room_type'     => trim($row[9] ?? '-'),
+                            'flags' => [
+                                'onsite' => $yn(10), 'take_home' => $yn(11), 'submit_project' => $yn(12), 'online' => $yn(13),
+                                'closed_book' => $yn(14), 'open_book' => $yn(15), 'open_ebook' => $yn(16), 'oral' => $yn(17), 'open_notes' => $yn(18),
+                                'booklet' => $yn(20), 'calculator' => $yn(21), 'dictionary' => $yn(22),
+                                'laptop' => $yn(23), 'tablet' => $yn(24), 'smartphone' => $yn(25),
+                            ],
+                            'notes_sheets'  => trim($row[19] ?? ''),
+                            'drawing_size'  => trim($row[26] ?? ''),
                         ];
                     }
                 }
+                $header = $this->ddpsHeaderInfo($headerRows);
             }
         } catch (\Throwable $e) {
-            // Fallback gracefully
+
         }
 
-        return ['schedule' => $schedule, 'meta' => $meta];
+        return ['schedule' => $schedule, 'meta' => $meta, 'header' => $header];
     }
 
     public function downloadDocument(ExamDocument $document)
     {
         $user = auth()->user();
         if ($user->role === 'scc') {
-            abort_unless($document->type === 'DDPS', 403, 'SCC can only view DDPS documents.');
-        } elseif ($user->isLecturer()) {
-            abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO documents.');
+            abort_unless($document->type === 'DDPS' || $document->uploaded_by === $user->id || in_array($document->type, ['CO', 'EXAM_SCHEDULE'], true), 403, 'You do not have permission to download this document.');
+        } elseif ($user->role === 'deputy') {
+            abort_unless($document->uploaded_by === $user->id || in_array($document->type, ['DDPS', 'MEETING_LIST'], true), 403, 'You do not have permission to download this document.');
+        } elseif ($user->isLecturer()){
+            if ($document->type !== 'DDPS'){
+                abort_unless($document->type === 'CO', 403, 'Lecturers can only view CO and DDPS documents.');
+                $period = $this->currentAcademicPeriod();
+                $assignedCourseIds = CoursePicAssignment::where('lecturer_id', $user->id)
+                    ->where('academic_period', $period)
+                    ->pluck('course_id')
+                    ->unique()
+                    ->filter();
+                abort_unless($assignedCourseIds->contains($document->course_id), 403, 'You can only view Course Outlines for courses you are currently assigned as PIC.');
+            }
         }
 
         abort_unless(Storage::exists($document->file_path), 404, 'The file is missing from storage.');
@@ -247,7 +810,11 @@ class PageController extends Controller
 
     private function notifyLecturers(string $message): void
     {
-        $ids = CoursePicAssignment::distinct()->pluck('lecturer_id');
+        $period = $this->currentAcademicPeriod();
+        $ids = CoursePicAssignment::where('academic_period', $period)
+            ->whereNotNull('lecturer_id')
+            ->distinct()
+            ->pluck('lecturer_id');
         foreach ($ids as $id) {
             LecturerNotification::create(['user_id' => $id, 'message' => $message]);
         }
@@ -257,7 +824,11 @@ class PageController extends Controller
 
     public function syncDdpsVariants()
     {
-        $ddpsDoc = ExamDocument::where('type', 'DDPS')->latest('id')->first();
+        $period = $this->currentAcademicPeriod();
+        $ddpsDoc = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->latest('id')
+            ->first();
         if (!$ddpsDoc || !Storage::exists($ddpsDoc->file_path)) {
             return redirect()->route('pic-assignments.index')->with('status', 'No DDPS document found to sync.');
         }
@@ -272,26 +843,7 @@ class PageController extends Controller
         }
 
         $courseMap = $courses->keyBy(fn($c) => strtolower(trim($c->name)));
-        // Distribute DDPS variants cleanly among the 3 decoy lecturers
-        $decoys = User::whereIn('email', ['dosen1@gmail.com', 'dosen2@gmail.com', 'dosen3@gmail.com'])->get();
-        if ($decoys->isEmpty()) {
-            $decoyAccounts = [
-                ['name' => 'Lecturer 1', 'email' => 'dosen1@gmail.com', 'role' => 'lecturer'],
-                ['name' => 'Lecturer 2', 'email' => 'dosen2@gmail.com', 'role' => 'lecturer'],
-                ['name' => 'Lecturer 3', 'email' => 'dosen3@gmail.com', 'role' => 'lecturer'],
-            ];
-            foreach ($decoyAccounts as $acc) {
-                User::firstOrCreate(
-                    ['email' => $acc['email']],
-                    ['name' => $acc['name'], 'role' => $acc['role'], 'password' => 'Exam@12345', 'must_change_password' => false]
-                );
-            }
-            $decoys = User::whereIn('email', ['dosen1@gmail.com', 'dosen2@gmail.com', 'dosen3@gmail.com'])->get();
-        }
-
-        $allLecturers = $decoys;
-        $decoyCount = $decoys->count();
-        $decoyIndex = 0;
+        $allLecturers = User::whereIn('role', ['lecturer', 'lecturer_pic'])->get();
 
         $ddpsByCourse = [];
         foreach ($ddpsSchedule as $item) {
@@ -322,31 +874,94 @@ class PageController extends Controller
                     $classType = $hasMultiple ? 'variant_' . $regularCounter : 'regular';
                 }
 
-                $exists = CoursePicAssignment::where('course_id', $courseId)
-                    ->where('class_type', $classType)
-                    ->exists();
+                // Try to resolve lecturer coordinator from DDPS item if present
+                $coordString = trim($item['coordinator'] ?? '');
+                $matchedLecId = null;
 
-                if (!$exists) {
-                    // Assign evenly across the 3 decoy lecturers
-                    $lecId = $decoys[$decoyIndex % $decoyCount]->id;
-                    $decoyIndex++;
+                if ($coordString !== '' && $coordString !== '-') {
+                    // Extract code and name from "D4689 - Rulyna, S.Kom., M.M." or similar
+                    $parts = explode('-', $coordString, 2);
+                    $coordCode = trim($parts[0]);
+                    $coordName = trim($parts[1] ?? '');
 
-                    if ($lecId) {
+                    // Clean titles from name (e.g. "Rulyna, S.Kom., M.M." -> "Rulyna")
+                    $cleanName = preg_replace('/,.*$/', '', $coordName);
+                    $cleanName = trim($cleanName);
+
+                    // 0. Match by lecturer code first
+                    $matchedLecturer = $coordCode !== ''
+                        ? $allLecturers->first(fn ($lec) => strcasecmp((string) $lec->lecturer_code, $coordCode) === 0)
+                        : null;
+
+                    // 1. Try matching by exact name
+                    if (!$matchedLecturer){
+                        $matchedLecturer = $allLecturers->first(function ($lec) use ($cleanName, $coordName){
+                            return strcasecmp($lec->name, $cleanName) === 0 || strcasecmp($lec->name, $coordName) === 0;
+                        });
+                    }
+
+                    // 2. Try partial name match
+                    if (!$matchedLecturer && strlen($cleanName) >= 3) {
+                        $matchedLecturer = $allLecturers->first(function ($lec) use ($cleanName) {
+                            return stripos($lec->name, $cleanName) !== false || stripos($cleanName, $lec->name) !== false;
+                        });
+                    }
+
+                    // 3. Fallback: match by code/email or create a lecturer account for them
+                    if (!$matchedLecturer) {
+                        $email = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $coordCode ?: $cleanName)) . '@binus.ac.id';
+                        $displayName = $coordName ?: ($coordCode ?: 'Lecturer');
+                        $matchedLecturer = User::firstOrCreate(
+                            ['email' => $email],
+                            [
+                                'name' => $displayName,
+                                'lecturer_code' => $coordCode ?: null,
+                                'role' => 'lecturer',
+                                'password' => 'Exam@12345',
+                                'must_change_password' => false,
+                            ]
+                        );
+                        $allLecturers->push($matchedLecturer);
+                    }
+
+                    if ($matchedLecturer && $coordCode !== '' && empty($matchedLecturer->lecturer_code)){
+                        $matchedLecturer->update(['lecturer_code' => $coordCode]);
+                    }
+
+                    if ($matchedLecturer) {
+                        $matchedLecId = $matchedLecturer->id;
                         \Illuminate\Support\Facades\DB::table('course_lecturer')->upsert([
                             'course_id' => $courseId,
-                            'user_id' => $lecId,
+                            'user_id' => $matchedLecId,
                             'created_at' => now(),
                             'updated_at' => now(),
                         ], ['course_id', 'user_id'], ['updated_at']);
+                    }
+                }
 
-                        CoursePicAssignment::create([
-                            'course_id'   => $courseId,
-                            'class_type'  => $classType,
-                            'lecturer_id' => $lecId,
-                            'assigned_by' => auth()->id(),
-                        ]);
+                $assignment = CoursePicAssignment::where('course_id', $courseId)
+                    ->where('class_type', $classType)
+                    ->where('academic_period', $period)
+                    ->first();
+
+                if ($assignment) {
+                    // Update the existing assignment with extracted coordinator if found
+                    $updateData = ['academic_period' => $period];
+                    if ($matchedLecId && $assignment->lecturer_id !== $matchedLecId) {
+                        $updateData['lecturer_id'] = $matchedLecId;
+                        $updateData['assigned_by'] = auth()->id();
                         $syncedCount++;
                     }
+                    $assignment->update($updateData);
+                } else {
+                    CoursePicAssignment::create([
+                        'course_id'       => $courseId,
+                        'class_type'      => $classType,
+                        'academic_period' => $period,
+                        'lecturer_id'     => $matchedLecId,
+                        'assigned_by'     => auth()->id(),
+                    ]);
+                    $syncedCount++;
                 }
             }
         }
@@ -358,8 +973,12 @@ class PageController extends Controller
     {
         $courses = Course::with('lecturers')->orderBy('name')->get();
 
-        // Check if there is a DDPS document uploaded
-        $ddpsDoc = ExamDocument::where('type', 'DDPS')->latest('id')->first();
+        // Check if there is a DDPS document uploaded for current period
+        $period = $this->currentAcademicPeriod();
+        $ddpsDoc = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->latest('id')
+            ->first();
         $ddpsSchedule = [];
         if ($ddpsDoc && Storage::exists($ddpsDoc->file_path)) {
             $ext = strtolower(pathinfo($ddpsDoc->original_name, PATHINFO_EXTENSION));
@@ -370,21 +989,28 @@ class PageController extends Controller
         // Clean up legacy var_1, var_7, etc. from earlier runs if any
         CoursePicAssignment::where('class_type', 'like', 'var_%')->delete();
 
-        // If no assignments exist at all, auto-populate initially from DDPS
-        if (CoursePicAssignment::count() === 0 && !empty($ddpsSchedule)) {
-            $this->syncDdpsVariants();
+        // Ensure every course has at least 1 default Regular variant for this period
+        foreach ($courses as $c) {
+            CoursePicAssignment::firstOrCreate(
+                ['course_id' => $c->id, 'class_type' => 'regular', 'academic_period' => $period],
+                ['lecturer_id' => null, 'assigned_by' => null]
+            );
         }
 
-        $assignments = CoursePicAssignment::with(['lecturer', 'course'])->get();
+        $assignments = CoursePicAssignment::with(['lecturer', 'course'])
+            ->where('academic_period', $period)
+            ->get();
         $classTypes = CoursePicAssignment::CLASS_TYPES;
 
         $assignmentsByCourse = $assignments->groupBy('course_id');
 
         $multiPics = $assignments
+            ->filter(fn($a) => !empty($a->lecturer_id))
             ->groupBy('lecturer_id')
             ->filter(fn($group) => $group->pluck('course_id')->unique()->count() >= self::MAX_PIC_PER_LECTURER);
 
         $lecturerLoad = $assignments
+            ->filter(fn($a) => !empty($a->lecturer_id))
             ->groupBy('lecturer_id')
             ->map(fn($group) => $group->pluck('course_id')->unique()->count());
 
@@ -406,13 +1032,11 @@ class PageController extends Controller
             );
         }
 
-        // Clean up any dynamically auto-generated @binus.ac.id accounts
-        User::where('email', 'like', '%@binus.ac.id')->delete();
-
-        // Target only the 3 decoy lecturer accounts
-        $allLecturers = User::whereIn('email', ['dosen1@gmail.com', 'dosen2@gmail.com', 'dosen3@gmail.com'])
-            ->orderBy('email')
+        // Get all available lecturers (both seeded decoys and any imported lecturers)
+        $allLecturers = User::whereIn('role', ['lecturer', 'lecturer_pic'])
+            ->orderBy('name')
             ->get();
+
         return view('pic-assignments.index', compact('courses', 'assignments', 'assignmentsByCourse', 'classTypes', 'multiPics', 'lecturerLoad', 'ddpsDoc', 'ddpsSchedule', 'allLecturers'));
     }
 
@@ -445,8 +1069,10 @@ class PageController extends Controller
 
         $classType = strtolower(str_replace([' ', '-'], '_', $rawVariant));
 
-        // Check workload limit: check how many distinct courses this lecturer is assigned to
+        // Check workload limit: check how many distinct courses this lecturer is assigned to in this period
+        $period = $this->currentAcademicPeriod();
         $existingAssignedCourses = CoursePicAssignment::where('lecturer_id', $lecturerId)
+            ->where('academic_period', $period)
             ->where(function ($q) use ($courseId, $classType) {
                 $q->where('course_id', '!=', $courseId)
                   ->orWhere('class_type', '!=', $classType);
@@ -457,13 +1083,30 @@ class PageController extends Controller
         $wouldExceedLimit = !$existingAssignedCourses->contains($courseId)
             && $existingAssignedCourses->count() >= self::MAX_PIC_PER_LECTURER;
 
-        CoursePicAssignment::updateOrCreate(
-            ['course_id' => $courseId, 'class_type' => $classType],
-            ['lecturer_id' => $lecturerId, 'assigned_by' => auth()->id()]
-        );
+        // Find or create assignment scoped to current period
+        $assignment = CoursePicAssignment::where('course_id', $courseId)
+            ->where('class_type', $classType)
+            ->where('academic_period', $period)
+            ->first();
+
+        if ($assignment) {
+            $assignment->update([
+                'lecturer_id' => $lecturerId,
+                'assigned_by' => auth()->id(),
+            ]);
+        } else {
+            CoursePicAssignment::create([
+                'course_id'       => $courseId,
+                'class_type'      => $classType,
+                'academic_period' => $period,
+                'lecturer_id'     => $lecturerId,
+                'assigned_by'     => auth()->id(),
+            ]);
+        }
 
         ExamQuestion::where('course_id', $courseId)
             ->where('class_type', $classType)
+            ->where('academic_period', $period)
             ->whereIn('status', ['draft', 'submitted'])
             ->update(['lecturer_id' => $lecturerId]);
 
@@ -478,22 +1121,41 @@ class PageController extends Controller
 
     public function deletePicAssignment(CoursePicAssignment $assignment)
     {
-        $assignment->delete();
+        // If the variant exists (e.g. global class or specific variant), unassign the lecturer
+        // so the variant row remains intact, but the lecturer is no longer PIC
+        $assignment->update([
+            'lecturer_id' => null,
+            'assigned_by' => auth()->id(),
+        ]);
 
-        return redirect()->route('pic-assignments.index')->with('success', 'PIC assignment removed.');
+        return redirect()->route('pic-assignments.index')->with('success', 'PIC removed from ' . $assignment->label() . ' (variant retained).');
     }
 
     public function deputyVariants()
     {
         $courses = Course::with('lecturers')->orderBy('name')->get();
-        $assignments = CoursePicAssignment::with(['lecturer', 'course'])->get();
+        $period = $this->currentAcademicPeriod();
+
+        // Ensure every course has at least 1 default Regular variant (with no PIC by default) for current period
+        foreach ($courses as $c) {
+            CoursePicAssignment::firstOrCreate(
+                ['course_id' => $c->id, 'class_type' => 'regular', 'academic_period' => $period],
+                ['lecturer_id' => null, 'assigned_by' => null]
+            );
+        }
+
+        $assignments = CoursePicAssignment::with(['lecturer', 'course'])
+            ->where('academic_period', $period)
+            ->get();
         $assignmentsByCourse = $assignments->groupBy('course_id');
 
         $multiPics = $assignments
+            ->filter(fn($a) => !empty($a->lecturer_id))
             ->groupBy('lecturer_id')
             ->filter(fn($group) => $group->pluck('course_id')->unique()->count() >= self::MAX_PIC_PER_LECTURER);
 
         $lecturerLoad = $assignments
+            ->filter(fn($a) => !empty($a->lecturer_id))
             ->groupBy('lecturer_id')
             ->map(fn($group) => $group->pluck('course_id')->unique()->count());
 
@@ -509,6 +1171,7 @@ class PageController extends Controller
 
         $courseId = (int) $validated['course_id'];
         $targetType = $validated['target_type'];
+        $period = $this->currentAcademicPeriod();
 
         // If target is global: global usually doesn't have multiple variants, so use 'global'
         if ($targetType === 'global') {
@@ -516,6 +1179,7 @@ class PageController extends Controller
         } else {
             // Calculate next regular variant number for this course (variant_1, variant_2, etc.)
             $existingVariantNums = CoursePicAssignment::where('course_id', $courseId)
+                ->where('academic_period', $period)
                 ->where('class_type', 'like', 'variant_%')
                 ->pluck('class_type')
                 ->map(function ($t) {
@@ -527,30 +1191,34 @@ class PageController extends Controller
             $classType = 'variant_' . $nextNum;
         }
 
-        // Check if this variant already exists
-        if (CoursePicAssignment::where('course_id', $courseId)->where('class_type', $classType)->exists()) {
+        // Check if this variant already exists for current period
+        if (CoursePicAssignment::where('course_id', $courseId)
+            ->where('class_type', $classType)
+            ->where('academic_period', $period)
+            ->exists()) {
             return redirect()->route('deputy.variants')->with('status', 'Variant ' . ucwords(str_replace('_', ' ', $classType)) . ' already exists for this course.');
         }
 
-        // Find existing PIC for this course or first teaching lecturer
-        $existingPic = CoursePicAssignment::where('course_id', $courseId)->first()?->lecturer_id;
-        $course = Course::with('lecturers')->find($courseId);
-        $lecId = $existingPic ?? $course?->lecturers->first()?->id ?? User::whereIn('role', ['lecturer', 'lecturer_pic'])->first()?->id;
+        $course = Course::findOrFail($courseId);
 
-        if ($lecId) {
-            CoursePicAssignment::create([
-                'course_id' => $courseId,
-                'class_type' => $classType,
-                'lecturer_id' => $lecId,
-                'assigned_by' => auth()->id(),
-            ]);
-        }
+        CoursePicAssignment::create([
+            'course_id'       => $courseId,
+            'class_type'      => $classType,
+            'academic_period' => $period,
+            'lecturer_id'     => null,
+            'assigned_by'     => auth()->id(),
+        ]);
 
         return redirect()->route('deputy.variants')->with('success', 'Added ' . ($targetType === 'global' ? 'Global Class' : 'Variant ' . $nextNum) . ' for ' . $course->name . '.');
     }
 
     public function deputyDeleteVariant(CoursePicAssignment $assignment)
     {
+        // Prevent removal of the default Regular variant
+        if ($assignment->class_type === 'regular') {
+            return redirect()->route('deputy.variants')->with('status', 'The regular variant is mandatory and cannot be removed.');
+        }
+
         $label = $assignment->label();
         $assignment->delete();
 
@@ -559,39 +1227,110 @@ class PageController extends Controller
 
     public function questions()
     {
+        $period = $this->currentAcademicPeriod();
         $questions = ExamQuestion::with('course')
-            ->where('lecturer_id', auth()->id())->latest()->get();
-        $assignments = $this->myAssignments();
+            ->where('lecturer_id', auth()->id())
+            ->where('academic_period', $period)
+            ->latest()
+            ->get();
 
-        // Find which assignments already have exams finalized by the Deputy
+        $assignments = CoursePicAssignment::with('course')
+            ->where('lecturer_id', auth()->id())
+            ->where('academic_period', $period)
+            ->orderBy('course_id')
+            ->orderBy('class_type')
+            ->get();
+
+        // Find which assignments already have exams finalized by the Deputy in this period
         $finalizedCourseKeys = ExamQuestion::where('lecturer_id', auth()->id())
+            ->where('academic_period', $period)
             ->where('status', 'finalized')
             ->get()
             ->map(fn($q) => $q->course_id . '-' . $q->class_type)
             ->all();
 
-        return view('questions.index', compact('questions', 'assignments', 'finalizedCourseKeys'));
+        $hasDdps = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->exists();
+
+        $coCourseIds = ExamDocument::where('type', 'CO')
+            ->where('academic_period', $period)
+            ->whereNotNull('course_id')
+            ->pluck('course_id')
+            ->unique()
+            ->all();
+
+        $draftByCourseKey = $questions
+            ->where('status', 'draft')
+            ->keyBy(fn($q) => $q->course_id . '-' . $q->class_type);
+
+        return view('questions.index', compact('questions', 'assignments', 'finalizedCourseKeys', 'hasDdps', 'coCourseIds', 'draftByCourseKey'));
     }
 
     public function createQuestion(Request $request)
     {
+        $period = $this->currentAcademicPeriod();
         $assignments = $this->myAssignments();
+
+        $hasDdps = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->exists();
+
+        $coCourseIds = ExamDocument::where('type', 'CO')
+            ->where('academic_period', $period)
+            ->whereNotNull('course_id')
+            ->pluck('course_id')
+            ->unique()
+            ->all();
+
+        $readyAssignments = $hasDdps
+            ? $assignments->filter(fn ($a) => in_array($a->course_id, $coCourseIds, true))->values()
+            : collect();
+
         $draft = null;
-        $selected = $assignments->first()->id;
+        $selected = $readyAssignments->first()?->id;
 
         if ($request->filled('draft')) {
             $draft = ExamQuestion::where('id', $request->query('draft'))
-                ->where('lecturer_id', auth()->id())->where('status', 'draft')->firstOrFail();
-            $match = $assignments->first(fn ($a) => $a->course_id === $draft->course_id && $a->class_type === $draft->class_type);
+                ->where('lecturer_id', auth()->id())
+                ->where('academic_period', $period)
+                ->where('status', 'draft')
+                ->firstOrFail();
+
+            abort_unless(
+                $hasDdps && in_array($draft->course_id, $coCourseIds, true),
+                403,
+                'You cannot access this course or fill in exam questions until both the DDPS and its Course Outline (CO) have been uploaded.'
+            );
+
+            $match = $readyAssignments->first(fn ($a) => $a->course_id === $draft->course_id && $a->class_type === $draft->class_type);
             $selected = $match?->id ?? $selected;
         } elseif ($request->filled('assignment') && $assignments->contains('id', (int) $request->query('assignment'))) {
-            $selected = (int) $request->query('assignment');
+            $requestedId = (int) $request->query('assignment');
+            $requested = $assignments->firstWhere('id', $requestedId);
+
+            abort_unless(
+                $requested && $hasDdps && in_array($requested->course_id, $coCourseIds, true),
+                403,
+                'You cannot access this course or fill in exam questions until both the DDPS and its Course Outline (CO) have been uploaded.'
+            );
+
+            $selected = $requestedId;
         }
+
+        abort_if(
+            $readyAssignments->isEmpty(),
+            403,
+            'You cannot access any assigned course yet. Both the DDPS and the Course Outline (CO) must be uploaded first.'
+        );
+
+        $assignments = $readyAssignments;
 
         $selectedAssignment = $assignments->firstWhere('id', $selected);
         if ($selectedAssignment) {
             $isFinalized = ExamQuestion::where('course_id', $selectedAssignment->course_id)
                 ->where('class_type', $selectedAssignment->class_type)
+                ->where('academic_period', $period)
                 ->where('status', 'finalized')
                 ->exists();
 
@@ -599,9 +1338,30 @@ class PageController extends Controller
         }
 
         $sections = $draft?->sections() ?: [ExamQuestion::blankSection()];
-        $ddps = ExamDocument::where('type', 'DDPS')->latest('id')->first();
+        $ddps = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->latest('id')
+            ->first();
 
-        return view('questions.create', compact('assignments', 'draft', 'selected', 'sections', 'ddps'));
+        // Find CO document for this course in current period
+        $coDocument = null;
+        $extractedCo = null;
+        if ($selectedAssignment) {
+            $coDocument = ExamDocument::where('type', 'CO')
+                ->where('course_id', $selectedAssignment->course_id)
+                ->where('academic_period', $period)
+                ->latest('id')
+                ->first();
+
+            if ($coDocument && Storage::exists($coDocument->file_path)) {
+                $ext = strtolower(pathinfo($coDocument->original_name, PATHINFO_EXTENSION));
+                if ($ext === 'pdf') {
+                    $extractedCo = $this->parseCourseOutlinePdf(Storage::path($coDocument->file_path));
+                }
+            }
+        }
+
+        return view('questions.create', compact('assignments', 'draft', 'selected', 'sections', 'ddps', 'coDocument', 'extractedCo'));
     }
 
     public function storeQuestion(Request $request)
@@ -615,9 +1375,26 @@ class PageController extends Controller
 
         $assignment = $assignments->firstWhere('id', (int) $validated['assignment_id']);
 
-        // Check if an exam for this assignment is already finalized by the Deputy
+        // Ensure both DDPS and CO have been uploaded for this course in this period
+        $period = $this->currentAcademicPeriod();
+        $hasDdps = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->exists();
+        $hasCo = ExamDocument::where('type', 'CO')
+            ->where('course_id', $assignment->course_id)
+            ->where('academic_period', $period)
+            ->exists();
+
+        abort_unless(
+            $hasDdps && $hasCo,
+            403,
+            'You cannot access this course or fill in exam questions until both the DDPS and its Course Outline (CO) have been uploaded.'
+        );
+
+        // Check if an exam for this assignment is already finalized by the Deputy in this period
         $isFinalized = ExamQuestion::where('course_id', $assignment->course_id)
             ->where('class_type', $assignment->class_type)
+            ->where('academic_period', $period)
             ->where('status', 'finalized')
             ->exists();
 
@@ -629,7 +1406,10 @@ class PageController extends Controller
         $draft = null;
         if (!empty($validated['draft_id'])) {
             $draft = ExamQuestion::where('id', $validated['draft_id'])
-                ->where('lecturer_id', auth()->id())->where('status', 'draft')->firstOrFail();
+                ->where('lecturer_id', auth()->id())
+                ->where('academic_period', $period)
+                ->where('status', 'draft')
+                ->firstOrFail();
         }
 
         if ($action === 'add_section'
@@ -664,10 +1444,416 @@ class PageController extends Controller
         return redirect()->route('questions.index')->with('success', 'Exam questions submitted to SCC.');
     }
 
+    public function deleteDraft(ExamQuestion $question)
+    {
+        abort_unless($question->lecturer_id === auth()->id(), 403, 'This is not your exam.');
+        abort_unless($question->status === 'draft', 422, 'Only drafts can be deleted.');
+
+        $question->delete();
+
+        return redirect()->route('questions.index')->with('success', 'Draft deleted.');
+    }
+
+    private function ddpsHeaderInfo(array $rows): array
+    {
+        $patterns = [
+            'academic_period' => '/PERIODE\s+AKADEMIK\s*:?\s*(.*)$/iu',
+            'exam_period'     => '/PERIODE\s+UJIAN\s*:?\s*(.*)$/iu',
+            'gugus'           => '/Gugus\s+Matakuliah\s*:?\s*(.*)$/iu',
+        ];
+        $info = [];
+        foreach ($rows as $cells){
+            foreach ($cells as $i => $cell){
+                foreach ($patterns as $key => $re){
+                    if (isset($info[$key]) || !preg_match($re, (string) $cell, $m)){
+                        continue;
+                    }
+                    $value = trim($m[1]);
+                    if ($value === ''){
+                        foreach (array_slice($cells, $i + 1) as $next){
+                            if (trim((string) $next) !== ''){
+                                $value = trim((string) $next);
+                                break;
+                            }
+                        }
+                    }
+                    if ($value !== ''){
+                        $info[$key] = $value;
+                    }
+                }
+            }
+        }
+
+        return $info;
+    }
+
+    private function picExamHistoryFor(?int $courseId): array
+    {
+        if (!$courseId) {
+            return [];
+        }
+
+        $questions = ExamQuestion::with('lecturer')
+            ->where('course_id', $courseId)
+            ->orderByDesc('academic_period')
+            ->orderByDesc('updated_at')
+            ->get();
+
+        $assignments = CoursePicAssignment::with('lecturer')
+            ->where('course_id', $courseId)
+            ->whereNotNull('lecturer_id')
+            ->orderByDesc('academic_period')
+            ->orderBy('class_type')
+            ->get();
+
+        // Cache UTS/UAS detection from the DDPS header per academic_period
+        $ddpsExamKindByPeriod = [];
+        $periodsNeeded = $questions->pluck('academic_period')
+            ->merge($assignments->pluck('academic_period'))
+            ->filter()
+            ->unique();
+
+        foreach ($periodsNeeded as $period) {
+            $ddpsExamKindByPeriod[$period] = $this->detectExamKindForPeriod($period);
+        }
+
+        $formatClassType = static function (?string $type): string {
+            $type = (string) $type;
+            if (isset(CoursePicAssignment::CLASS_TYPES[$type])) {
+                return CoursePicAssignment::CLASS_TYPES[$type];
+            }
+            if (preg_match('/^(?:variant|var)_(\d+)$/i', $type, $m)) {
+                return 'Variant ' . $m[1];
+            }
+            return $type !== '' ? ucwords(str_replace('_', ' ', $type)) : '-';
+        };
+
+        $detectFromText = static function (?string $text): ?string {
+            $upper = strtoupper((string) $text);
+            if ($upper === '') {
+                return null;
+            }
+            if (preg_match('/\bUTS\b|TENGAH|\bMID(?:\s*TERM)?\b/', $upper)) {
+                return 'UTS';
+            }
+            if (preg_match('/\bUAS\b|AKHIR|\bFINAL\b/', $upper)) {
+                return 'UAS';
+            }
+            return null;
+        };
+
+        $history = [];
+        $seenAssignmentKeys = [];
+
+        foreach ($questions as $q) {
+            $period = $q->academic_period ?? '-';
+            $examType = $detectFromText($q->title) ?? ($ddpsExamKindByPeriod[$period] ?? null) ?? '-';
+            $seenKey = $period . '|' . $q->class_type . '|' . $q->lecturer_id;
+            $seenAssignmentKeys[$seenKey] = true;
+
+            $history[] = [
+                'academic_period' => $period,
+                'exam_type'       => $examType,
+                'class_label'     => $formatClassType($q->class_type),
+                'lecturer_id'     => $q->lecturer_id,
+                'lecturer_name'   => $q->lecturer?->name ?? '-',
+                'lecturer_code'   => $q->lecturer?->lecturer_code ?? '',
+                'exam_title'      => $q->title ?: 'Untitled draft',
+                'status_label'    => $q->statusLabel(),
+                'raw_status'      => $q->status,
+                'updated_at'      => ($q->finalized_at ?? $q->approved_at ?? $q->updated_at)?->format('d M Y') ?? '-',
+                'question_id'     => $q->id,
+            ];
+        }
+
+        foreach ($assignments as $a) {
+            $period = $a->academic_period ?? '-';
+            $seenKey = $period . '|' . $a->class_type . '|' . $a->lecturer_id;
+            if (isset($seenAssignmentKeys[$seenKey])) {
+                continue;
+            }
+
+            $history[] = [
+                'academic_period' => $period,
+                'exam_type'       => $ddpsExamKindByPeriod[$period] ?? '-',
+                'class_label'     => $formatClassType($a->class_type),
+                'lecturer_id'     => $a->lecturer_id,
+                'lecturer_name'   => $a->lecturer?->name ?? '-',
+                'lecturer_code'   => $a->lecturer?->lecturer_code ?? '',
+                'exam_title'      => 'No exam created yet',
+                'status_label'    => 'PIC Assigned',
+                'raw_status'      => 'assigned',
+                'updated_at'      => $a->updated_at?->format('d M Y') ?? '-',
+                'question_id'     => null,
+            ];
+        }
+
+        return $history;
+    }
+
+    private function detectExamKindForPeriod(string $period): ?string
+    {
+        $doc = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->latest('id')
+            ->first();
+
+        if (!$doc || !Storage::exists($doc->file_path)) {
+            return null;
+        }
+
+        try {
+            $ext = strtolower(pathinfo($doc->original_name, PATHINFO_EXTENSION));
+            $parsed = $this->parseDdpsFile(Storage::path($doc->file_path), $ext);
+            $examPeriod = strtoupper((string) ($parsed['header']['exam_period'] ?? ''));
+
+            if ($examPeriod !== '') {
+                if (preg_match('/\bUTS\b|TENGAH|\bMID\b/', $examPeriod)) {
+                    return 'UTS';
+                }
+                if (preg_match('/\bUAS\b|AKHIR|\bFINAL\b/', $examPeriod)) {
+                    return 'UAS';
+                }
+            }
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        return null;
+    }
+
+    private function ddpsContextFor(CoursePicAssignment $assignment): array
+    {
+        $period = $assignment->academic_period ?? $this->currentAcademicPeriod();
+        $doc = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->latest('id')
+            ->first();
+        if (!$doc || !Storage::exists($doc->file_path)){
+            return [null, []];
+        }
+        $ext = strtolower(pathinfo($doc->original_name, PATHINFO_EXTENSION));
+        $parsed = $this->parseDdpsFile(Storage::path($doc->file_path), $ext);
+        $info = $parsed['header'] ?? [];
+
+        $name = strtolower(trim($assignment->course->name ?? ''));
+        $items = array_values(array_filter($parsed['schedule'] ?? [], function ($it) use ($name){
+            $n = strtolower(trim($it['course_name'] ?? ''));
+
+            return $n !== '' && ($n === $name || str_contains($name, $n));
+        }));
+
+        $hasMultiple = count($items) > 1;
+        $regular = 0;
+        $global = 0;
+        foreach ($items as $it){
+            if (str_contains(strtolower($it['class_variant'] ?? ''), 'global')){
+                $global++;
+                $type = $global === 1 ? 'global' : 'global_variant_' . $global;
+            } else{
+                $regular++;
+                $type = $hasMultiple ? 'variant_' . $regular : 'regular';
+            }
+            if ($type === $assignment->class_type){
+                return [$it, $info];
+            }
+        }
+
+        return [null, $info];
+    }
+
+    private function campusesFor(?array $item): array
+    {
+        if (!$item || !class_exists(\PhpOffice\PhpSpreadsheet\IOFactory::class)){
+            return [];
+        }
+        $docs = ExamDocument::whereIn('type', ['DDPS', 'EXAM_SCHEDULE'])->latest('id')->get()->unique('type');
+        foreach ($docs as $doc){
+            try {
+                if (!Storage::exists($doc->file_path) || !in_array(strtolower(pathinfo($doc->original_name, PATHINFO_EXTENSION)), ['xlsx', 'xls'], true)){
+                    continue;
+                }
+                $path = Storage::path($doc->file_path);
+                $reader = \PhpOffice\PhpSpreadsheet\IOFactory::createReaderForFile($path);
+                $reader->setReadDataOnly(true);
+                $sheetName = collect($reader->listWorksheetNames($path))->first(fn ($n) => preg_match('/jadwal\s+ujian/i', $n));
+                if (!$sheetName){
+                    continue;
+                }
+                $reader->setLoadSheetsOnly([$sheetName]);
+                $rows = $reader->load($path)->getSheetByName($sheetName)->toArray(null, false, false, false);
+
+                return ExamPaperPreview::campusesFromRows($rows, $item['course_code'] ?? '', $item['exam_date'] ?? '', $item['time_shift'] ?? '');
+            } catch (\Throwable $e){
+                continue;
+            }
+        }
+
+        return [];
+    }
+
+    private function loDescriptionsFor(int $courseId, array $used): array
+    {
+        $descriptions = [];
+        $co = ExamDocument::where('type', 'CO')->where('course_id', $courseId)->latest('id')->first();
+        if ($co && Storage::exists($co->file_path)){
+            $text = ExamPaperPreview::textFromFile(Storage::path($co->file_path), pathinfo($co->original_name, PATHINFO_EXTENSION));
+            $descriptions = ExamPaperPreview::loDescriptions($text);
+        }
+
+        $out = [];
+        foreach ($used as $no){
+            $out[$no] = $descriptions[$no] ?? null;
+        }
+
+        return $out;
+    }
+
+    public function previewQuestion(Request $request)
+    {
+        $assignments = $this->myAssignments();
+        $validated = $request->validate(array_merge([
+            'assignment_id' => ['required', 'integer', Rule::in($assignments->pluck('id')->all())],
+            'formula_svgs' => ['nullable', 'string', 'max:3000000'],
+        ], $this->contentRules()));
+
+        $assignment = $assignments->firstWhere('id', (int) $validated['assignment_id']);
+        $sections = $this->stripEmpty($this->readSections($request));
+        $svgs = json_decode($validated['formula_svgs'] ?? '', true);
+
+        return $this->renderExamPdf($assignment, $sections, is_array($svgs) ? $svgs : []);
+    }
+
+    public function previewSavedQuestion(ExamQuestion $question)
+    {
+        abort_if($question->status === 'draft', 404);
+
+        $user = auth()->user();
+        if ($user->isLecturer() && $question->lecturer_id !== $user->id) {
+            abort(403, 'Unauthorized to view preview for this exam.');
+        }
+
+        $assignment = CoursePicAssignment::with('course')
+            ->where('course_id', $question->course_id)
+            ->where('class_type', $question->class_type)
+            ->firstOrFail();
+
+        return $this->renderExamPdf($assignment, $question->sections());
+    }
+
+    private function renderExamPdf(CoursePicAssignment $assignment, array $sections, array $svgs = [])
+    {
+        [$item, $info] = $this->ddpsContextFor($assignment);
+        $header = ExamPaperPreview::header($item, $info, $this->campusesFor($item));
+
+        $paper = ExamPaperPreview::buildPaper($sections, $svgs, Storage::disk('public')->path('question-images'));
+        $los = $this->loDescriptionsFor($assignment->course_id, ExamPaperPreview::usedLos($sections));
+
+        $html = view('questions.preview', [
+            'h' => $header,
+            'paper' => $paper,
+            'los' => $los,
+            'courseName' => $assignment->course->name ?? '',
+            'verifier' => null,
+        ])->render();
+
+        $tempDir = storage_path('app/mpdf');
+        \Illuminate\Support\Facades\File::ensureDirectoryExists($tempDir);
+        
+        set_error_handler(fn ($no, $msg, $file) => str_contains($file, DIRECTORY_SEPARATOR . 'mpdf' . DIRECTORY_SEPARATOR));
+        try {
+            $cfg = (new \Mpdf\Config\ConfigVariables())->getDefaults();
+            $fontCfg = (new \Mpdf\Config\FontVariables())->getDefaults();
+            $fontDir = storage_path('fonts');
+
+            $extraFonts = [];
+            if (is_file($fontDir . '/times.ttf')){
+                $extraFonts['timesnewroman'] = ['R' => 'times.ttf', 'B' => 'timesbd.ttf', 'I' => 'timesi.ttf', 'BI' => 'timesbi.ttf'];
+            }
+            if (is_file($fontDir . '/BenguiatGotBkBT.ttf')){
+                $extraFonts['benguiatgot'] = ['R' => 'BenguiatGotBkBT.ttf'];
+            }
+
+            $mpdf = new \Mpdf\Mpdf([
+                'mode' => 'utf-8',
+                'format' => 'A4',
+                'default_font' => 'freesans',
+                'tempDir' => $tempDir,
+                'fontDir' => array_merge($cfg['fontDir'], [$fontDir]),
+                'fontdata' => $fontCfg['fontdata'] + $extraFonts,
+            ]);
+            $mpdf->SetTitle('Exam preview');
+            ini_set('pcre.backtrack_limit', '10000000');
+            $mpdf->WriteHTML($html);
+            $pdf = $mpdf->Output('', 'S');
+        } finally {
+            restore_error_handler();
+        }
+
+        return response($pdf, 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="exam-preview.pdf"',
+        ]);
+    }
+
+    public function previewQuestionDocx(Request $request)
+    {
+        $assignments = $this->myAssignments();
+        $validated = $request->validate(array_merge([
+            'assignment_id' => ['required', 'integer', Rule::in($assignments->pluck('id')->all())],
+            'formula_pngs' => ['nullable', 'string', 'max:6000000'],
+        ], $this->contentRules()));
+
+        $assignment = $assignments->firstWhere('id', (int) $validated['assignment_id']);
+        $sections = $this->stripEmpty($this->readSections($request));
+        $pngs = json_decode($validated['formula_pngs'] ?? '', true);
+
+        return $this->renderExamDocx($assignment, $sections, is_array($pngs) ? $pngs : []);
+    }
+
+    public function previewSavedQuestionDocx(ExamQuestion $question)
+    {
+        abort_if($question->status === 'draft', 404);
+
+        $user = auth()->user();
+        if ($user->isLecturer() && $question->lecturer_id !== $user->id){
+            abort(403, 'Unauthorized to view preview for this exam.');
+        }
+
+        $assignment = CoursePicAssignment::with('course')
+            ->where('course_id', $question->course_id)
+            ->where('class_type', $question->class_type)
+            ->firstOrFail();
+
+        return $this->renderExamDocx($assignment, $question->sections());
+    }
+
+    private function renderExamDocx(CoursePicAssignment $assignment, array $sections, array $pngs = [])
+    {
+        [$item, $info] = $this->ddpsContextFor($assignment);
+        $header = ExamPaperPreview::header($item, $info, $this->campusesFor($item));
+
+        $sections = \App\Support\ExamPaperDocx::embedFormulaImages($sections, $pngs);
+        $paper = ExamPaperPreview::buildPaper($sections, [], Storage::disk('public')->path('question-images'));
+        $los = $this->loDescriptionsFor($assignment->course_id, ExamPaperPreview::usedLos($sections));
+
+        $docx = \App\Support\ExamPaperDocx::build($header, $paper, $los, $assignment->course->name ?? '', null);
+
+        return response($docx, 200, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'Content-Disposition' => 'attachment; filename="exam-preview.docx"',
+        ]);
+    }
+
     private function myAssignments()
     {
+        $period = $this->currentAcademicPeriod();
         $assignments = CoursePicAssignment::with('course')
-            ->where('lecturer_id', auth()->id())->orderBy('course_id')->orderBy('class_type')->get();
+            ->where('lecturer_id', auth()->id())
+            ->where('academic_period', $period)
+            ->orderBy('course_id')
+            ->orderBy('class_type')
+            ->get();
         abort_if($assignments->isEmpty(), 403, 'SCC must assign you as PIC first.');
 
         return $assignments;
@@ -677,11 +1863,13 @@ class PageController extends Controller
     {
         $firstSecTitle = !empty($sections[0]['title']) ? $sections[0]['title'] : 'Exam Questions';
         $title = $assignment->label() . ' - ' . $firstSecTitle;
+        $period = $assignment->academic_period ?? $this->currentAcademicPeriod();
 
         $values = [
             'title' => $title,
             'course_id' => $assignment->course_id,
             'class_type' => $assignment->class_type,
+            'academic_period' => $period,
             'content' => ['sections' => $sections],
         ];
 
@@ -719,7 +1907,28 @@ class PageController extends Controller
 
         $sections = $question->sections() ?: [ExamQuestion::blankSection()];
 
-        return view('questions.edit', compact('question', 'sections'));
+        // Find CO document for this course
+        $period = $question->academic_period ?? $this->currentAcademicPeriod();
+        $coDocument = ExamDocument::where('type', 'CO')
+            ->where('course_id', $question->course_id)
+            ->where('academic_period', $period)
+            ->latest('id')
+            ->first();
+
+        $extractedCo = null;
+        if ($coDocument && Storage::exists($coDocument->file_path)) {
+            $ext = strtolower(pathinfo($coDocument->original_name, PATHINFO_EXTENSION));
+            if ($ext === 'pdf') {
+                $extractedCo = $this->parseCourseOutlinePdf(Storage::path($coDocument->file_path));
+            }
+        }
+
+        $ddps = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->latest('id')
+            ->first();
+
+        return view('questions.edit', compact('question', 'sections', 'ddps', 'coDocument', 'extractedCo'));
     }
 
     public function updateQuestion(Request $request, ExamQuestion $question)
@@ -782,7 +1991,12 @@ class PageController extends Controller
     {
         abort_unless($question->status === 'submitted', 422, 'Only submitted exams can be generated.');
 
-        if (!ExamDocument::where('type', 'DDPS')->exists()) {
+        $period = $this->currentAcademicPeriod();
+        $hasDdps = ExamDocument::where('type', 'DDPS')
+            ->where('academic_period', $period)
+            ->exists();
+
+        if (!$hasDdps) {
             return back()->with('error', 'The Deputy must upload the DDPS before an exam can be generated.');
         }
 
@@ -793,18 +2007,30 @@ class PageController extends Controller
 
     public function examRecheck()
     {
+        $period = $this->currentAcademicPeriod();
         if (auth()->user()->role === 'scc') {
             $submittedQuestions = ExamQuestion::with(['course', 'lecturer'])
-                ->where('status', 'submitted')->latest()->get();
+                ->where('academic_period', $period)
+                ->where('status', 'submitted')
+                ->latest()
+                ->get();
             $recheckQuestions = ExamQuestion::with(['course', 'lecturer'])
-                ->whereIn('status', ['generated', 'revision_requested'])->latest()->get();
-            $hasDdps = ExamDocument::where('type', 'DDPS')->exists();
+                ->where('academic_period', $period)
+                ->whereIn('status', ['generated', 'revision_requested'])
+                ->latest()
+                ->get();
+            $hasDdps = ExamDocument::where('type', 'DDPS')
+                ->where('academic_period', $period)
+                ->exists();
 
             return view('exams.recheck-scc', compact('submittedQuestions', 'recheckQuestions', 'hasDdps'));
         }
 
         $questions = ExamQuestion::with(['course', 'lecturer', 'copyCenterJob'])
-            ->whereIn('status', ['approved', 'finalized'])->latest()->get();
+            ->where('academic_period', $period)
+            ->whereIn('status', ['approved', 'finalized'])
+            ->latest()
+            ->get();
 
         return view('exams.recheck-deputy', compact('questions'));
     }
@@ -848,7 +2074,11 @@ class PageController extends Controller
 
     public function copyCenter()
     {
-        $jobs = CopyCenterJob::with('examQuestion.course')->latest()->get();
+        $period = $this->currentAcademicPeriod();
+        $jobs = CopyCenterJob::with('examQuestion.course')
+            ->whereHas('examQuestion', fn($q) => $q->where('academic_period', $period))
+            ->latest()
+            ->get();
 
         return view('copy-center.index', compact('jobs'));
     }
@@ -1049,39 +2279,47 @@ class PageController extends Controller
             foreach ($section['questions'] as $j => $q) {
                 $m = $j + 1;
                 $hasSubqs = !empty($q['subquestions']);
+                $qPoints = (float) ($q['points'] ?? 0);
+                $totalPoints += $qPoints;
 
-                if ($q['question'] === '') {
+                $qTextPlain = trim(html_entity_decode(strip_tags((string) $q['question']), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                if ($qTextPlain === '' && !str_contains((string) $q['question'], '<img')) {
                     $errors[] = "Question {$n}.{$m} text cannot be empty.";
                 }
 
+                if (empty($q['lo'])) {
+                    $errors[] = "Question {$n}.{$m} needs at least one Learning Outcome (LO) selected.";
+                } elseif (!empty($section['lo']) && array_diff($q['lo'], $section['lo'])) {
+                    $errors[] = "Question {$n}.{$m} can only select LOs that are checked in Section {$n}.";
+                }
+
+                if ($qPoints <= 0) {
+                    $errors[] = "Question {$n}.{$m} points must be greater than 0.";
+                }
+
                 if ($hasSubqs) {
-                    // Points and LO can be on subquestions
                     $subqPointsTotal = 0;
                     foreach ($q['subquestions'] as $k => $sq) {
                         $sqNum = chr(97 + $k); // a, b, c...
                         $sqPoints = (float) ($sq['points'] ?? 0);
                         $subqPointsTotal += $sqPoints;
 
-                        if ($sq['text'] === '') {
+                        $sqTextPlain = trim(html_entity_decode(strip_tags((string) $sq['text']), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                        if ($sqTextPlain === '' && !str_contains((string) $sq['text'], '<img')) {
                             $errors[] = "Subquestion {$n}.{$m}.{$sqNum} text cannot be empty.";
+                        }
+                        if ($sqPoints <= 0) {
+                            $errors[] = "Subquestion {$n}.{$m}.{$sqNum} points cannot be empty or 0.";
                         }
                         if (empty($sq['lo'])) {
                             $errors[] = "Subquestion {$n}.{$m}.{$sqNum} needs at least one Learning Outcome (LO) selected.";
-                        }
-                        if ($sqPoints <= 0) {
-                            $errors[] = "Subquestion {$n}.{$m}.{$sqNum} points must be greater than 0.";
+                        } elseif (!empty($q['lo']) && array_diff($sq['lo'], $q['lo'])) {
+                            $errors[] = "Subquestion {$n}.{$m}.{$sqNum} can only select LOs that are checked in Question {$n}.{$m}.";
                         }
                     }
-                    $totalPoints += $subqPointsTotal;
-                } else {
-                    $qPoints = (float) ($q['points'] ?? 0);
-                    $totalPoints += $qPoints;
 
-                    if (empty($q['lo'])) {
-                        $errors[] = "Question {$n}.{$m} needs at least one Learning Outcome (LO) selected.";
-                    }
-                    if ($qPoints <= 0) {
-                        $errors[] = "Question {$n}.{$m} points must be greater than 0.";
+                    if ($qPoints > 0 && round($subqPointsTotal, 2) != round($qPoints, 2)) {
+                        $errors[] = "Subquestions for Question {$n}.{$m} total {$subqPointsTotal} points, which must equal Question {$n}.{$m} points ({$qPoints}).";
                     }
                 }
             }

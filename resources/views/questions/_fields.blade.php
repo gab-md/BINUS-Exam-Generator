@@ -5,22 +5,15 @@
     foreach ($sections as $s) {
         $qList = $s['questions'] ?? $s['subsections'] ?? [];
         foreach ($qList as $q) {
-            if (!empty($q['subquestions'])) {
-                foreach ($q['subquestions'] as $sq) {
-                    $totalQuestionPoints += (float)($sq['points'] ?? 0);
-                }
-            } else {
-                $totalQuestionPoints += (float)($q['points'] ?? 0);
-            }
+            $totalQuestionPoints += (float)($q['points'] ?? 0);
         }
     }
 @endphp
 
-@if($multipleSections)
-    <div style="background-color: #fff3cd; border: 1px solid #ffeeba; color: #856404; padding: 10px; margin-bottom: 15px; border-radius: 4px;">
-        <strong>Warning / Notice:</strong> You have multiple sections. Section percentage cannot be 0%. Please reassign percentages so they total exactly 100%.
-    </div>
-@endif
+<div id="exam-warning-box" style="display: none; background-color: #fff3cd; border: 1px solid #ffeeba; color: #856404; padding: 10px 14px; margin-bottom: 15px; border-radius: 4px;">
+    <strong>Warning:</strong>
+    <ul id="exam-warning-list" style="margin: 6px 0 0 18px; padding: 0;"></ul>
+</div>
 
 <div style="margin-bottom: 15px; font-weight: bold; padding: 10px; background: #eef2f7; border-radius: 4px;">
     Total Section Percentage: <span style="{{ round($totalSecPercentage, 2) != 100 ? 'color: red;' : 'color: green;' }}">{{ $totalSecPercentage }}% / 100%</span>
@@ -34,7 +27,7 @@
         $secPercentage = $section['percentage'] ?? (count($sections) === 1 ? 100 : 0);
         $questions = $section['questions'] ?? $section['subsections'] ?? [];
     @endphp
-    <fieldset style="margin-bottom: 25px; padding: 15px; border: 2px solid #ccc; border-radius: 6px;">
+    <fieldset class="js-section-box" data-sec-num="{{ $i + 1 }}" style="margin-bottom: 25px; padding: 15px; border: 2px solid #ccc; border-radius: 6px;">
         <legend>
             <strong style="font-size: 1.1em;">Section {{ $i + 1 }}</strong>
             <button type="submit" name="action" value="remove_section_{{ $i }}" onclick="return confirm('Are you sure you want to remove Section {{ $i + 1 }}?')" style="color: red; margin-left: 12px; cursor: pointer;">Remove Section</button>
@@ -54,16 +47,14 @@
         <p>
             <label for="s{{ $i }}_percentage"><strong>Section Percentage (%)</strong></label><br>
             <input type="number" id="s{{ $i }}_percentage" name="sections[{{ $i }}][percentage]" value="{{ $secPercentage }}" min="0" max="100" step="any" style="width: 90px;"> %
-            @if($multipleSections && (float)$secPercentage <= 0)
-                <span style="color: red; font-size: 0.9em; margin-left: 5px;">* Cannot be 0%! Please specify percentage.</span>
-            @endif
+            <span class="js-sec-zero-warning" style="color: red; font-size: 0.9em; margin-left: 5px; {{ ($multipleSections && (float)$secPercentage <= 0) ? '' : 'display: none;' }}">* Cannot be 0%! Please specify percentage.</span>
         </p>
 
         <p>
-            <strong>Section LO:</strong><br>
+            <strong>Section LO: <span style="color: red;">*</span></strong><br>
             @foreach(['LO1', 'LO2', 'LO3', 'LO4'] as $loOpt)
                 <label style="margin-right: 15px; display: inline-block;">
-                    <input type="checkbox" name="sections[{{ $i }}][lo][]" value="{{ $loOpt }}" @checked(in_array($loOpt, $secLo))>
+                    <input type="checkbox" class="js-section-lo" name="sections[{{ $i }}][lo][]" value="{{ $loOpt }}" @checked(in_array($loOpt, $secLo))>
                     {{ $loOpt }}
                 </label>
             @endforeach
@@ -78,8 +69,10 @@
                 $qLo = is_array($q['lo'] ?? null) ? $q['lo'] : (empty($q['lo']) ? [] : [(string)$q['lo']]);
                 $subquestions = $q['subquestions'] ?? [];
                 $hasSubqs = !empty($subquestions);
+                $qPts = (float) ($q['points'] ?? 0);
+                $sqPtsSum = array_sum(array_map(fn($sq) => (float)($sq['points'] ?? 0), $subquestions));
             @endphp
-            <fieldset style="margin-bottom: 18px; padding: 12px; background-color: #fafafa; border: 1px solid #bbb; border-radius: 4px;">
+            <fieldset class="js-question-box" data-sec-num="{{ $i + 1 }}" data-q-num="{{ $j + 1 }}" style="margin-bottom: 18px; padding: 12px; background-color: #fafafa; border: 1px solid #bbb; border-radius: 4px;">
                 <legend>
                     <strong>Question {{ $j + 1 }}</strong>
                     <button type="submit" name="action" value="remove_question_{{ $i }}_{{ $j }}" onclick="return confirm('Remove Question {{ $j + 1 }}?')" style="color: red; margin-left: 10px; cursor: pointer;">Remove Question</button>
@@ -90,31 +83,36 @@
                     <textarea class="rich-editor" id="s{{ $i }}_q{{ $j }}_text" name="sections[{{ $i }}][questions][{{ $j }}][question]" rows="3" cols="70" placeholder="Type question directly here...">{{ $q['question'] ?? '' }}</textarea>
                 </p>
 
-                @if(!$hasSubqs)
-                    <div style="margin-bottom: 10px; padding: 8px; background: #fff; border: 1px solid #e2e8f0; border-radius: 4px;">
-                        <p style="margin: 5px 0;">
-                            <label for="s{{ $i }}_q{{ $j }}_points"><strong>Points:</strong></label>
-                            <input type="number" id="s{{ $i }}_q{{ $j }}_points" name="sections[{{ $i }}][questions][{{ $j }}][points]" value="{{ $q['points'] ?? 0 }}" min="0" max="100" step="any" style="width: 80px;">
-                        </p>
+                <div style="margin-bottom: 10px; padding: 8px; background: #fff; border: 1px solid #e2e8f0; border-radius: 4px;">
+                    <p style="margin: 5px 0;">
+                        <label for="s{{ $i }}_q{{ $j }}_points"><strong>Points:</strong></label>
+                        <input type="number" class="js-question-points" id="s{{ $i }}_q{{ $j }}_points" name="sections[{{ $i }}][questions][{{ $j }}][points]" value="{{ $q['points'] ?? 0 }}" min="0" max="100" step="any" style="width: 80px;">
+                        @if($hasSubqs)
+                            <small style="color: #666; margin-left: 8px;">(Subquestions below must each be &gt; 0 and total exactly this Question's points)</small>
+                        @endif
+                    </p>
 
-                        <p style="margin: 5px 0;">
-                            <strong>Question LO:</strong><br>
-                            @foreach(['LO1', 'LO2', 'LO3', 'LO4'] as $loOpt)
-                                <label style="margin-right: 15px; display: inline-block;">
-                                    <input type="checkbox" name="sections[{{ $i }}][questions][{{ $j }}][lo][]" value="{{ $loOpt }}" @checked(in_array($loOpt, $qLo))>
-                                    {{ $loOpt }}
-                                </label>
-                            @endforeach
-                        </p>
-                    </div>
-                @else
-                    <input type="hidden" name="sections[{{ $i }}][questions][{{ $j }}][points]" value="0">
-                @endif
+                    <p style="margin: 5px 0;">
+                        <strong>Question LO: <span style="color: red;">*</span></strong><br>
+                        @foreach(['LO1', 'LO2', 'LO3', 'LO4'] as $loOpt)
+                            @php $loAllowed = in_array($loOpt, $secLo); @endphp
+                            <label style="margin-right: 15px; display: inline-block; {{ $loAllowed ? '' : 'opacity: 0.45; cursor: not-allowed;' }}">
+                                <input type="checkbox" class="js-question-lo" name="sections[{{ $i }}][questions][{{ $j }}][lo][]" value="{{ $loOpt }}" @checked($loAllowed && in_array($loOpt, $qLo)) @disabled(!$loAllowed)>
+                                {{ $loOpt }}
+                            </label>
+                        @endforeach
+                    </p>
+                </div>
 
                 {{-- Subquestions block --}}
                 <div style="margin-left: 20px; margin-top: 10px;">
                     @if($hasSubqs)
-                        <h5 style="margin: 5px 0; color: #2c5282;">Subquestions for Question {{ $j + 1 }}:</h5>
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                            <h5 style="margin: 5px 0; color: #2c5282;">Subquestions for Question {{ $j + 1 }}:</h5>
+                            <span class="js-subq-total" style="font-size: 0.9em; font-weight: bold; color: {{ ($qPts > 0 && round($sqPtsSum, 2) == round($qPts, 2)) ? 'green' : 'red' }};">
+                                Subquestion Points: {{ $sqPtsSum }} / {{ $qPts }}
+                            </span>
+                        </div>
                     @endif
 
                     @foreach($subquestions as $k => $sq)
@@ -122,7 +120,7 @@
                             $sqLo = is_array($sq['lo'] ?? null) ? $sq['lo'] : (empty($sq['lo']) ? [] : [(string)$sq['lo']]);
                             $sqLetter = chr(97 + $k);
                         @endphp
-                        <div style="border-left: 3px solid #3182ce; background: #fff; padding: 10px; margin-bottom: 10px; border-radius: 0 4px 4px 0;">
+                        <div class="js-subquestion-box" data-sq-letter="{{ $sqLetter }}" style="border-left: 3px solid #3182ce; background: #fff; padding: 10px; margin-bottom: 10px; border-radius: 0 4px 4px 0;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px;">
                                 <strong>Subquestion {{ $j + 1 }}.{{ $sqLetter }}</strong>
                                 <button type="submit" name="action" value="remove_subquestion_{{ $i }}_{{ $j }}_{{ $k }}" onclick="return confirm('Remove Subquestion {{ $j + 1 }}.{{ $sqLetter }}?')" style="color: red; cursor: pointer; font-size: 0.85em;">Remove Subquestion</button>
@@ -134,15 +132,16 @@
                             </p>
 
                             <p style="margin: 5px 0;">
-                                <label for="s{{ $i }}_q{{ $j }}_sq{{ $k }}_points"><strong>Points:</strong></label>
-                                <input type="number" id="s{{ $i }}_q{{ $j }}_sq{{ $k }}_points" name="sections[{{ $i }}][questions][{{ $j }}][subquestions][{{ $k }}][points]" value="{{ $sq['points'] ?? 0 }}" min="0" max="100" step="any" style="width: 75px;">
+                                <label for="s{{ $i }}_q{{ $j }}_sq{{ $k }}_points"><strong>Points: <span style="color: red;">*</span></strong></label>
+                                <input type="number" class="js-subquestion-points" id="s{{ $i }}_q{{ $j }}_sq{{ $k }}_points" name="sections[{{ $i }}][questions][{{ $j }}][subquestions][{{ $k }}][points]" value="{{ $sq['points'] ?? 0 }}" min="0" max="100" step="any" style="width: 75px;">
                             </p>
 
                             <p style="margin: 5px 0;">
-                                <strong>Subquestion LO:</strong><br>
+                                <strong>Subquestion LO: <span style="color: red;">*</span></strong><br>
                                 @foreach(['LO1', 'LO2', 'LO3', 'LO4'] as $loOpt)
-                                    <label style="margin-right: 12px; display: inline-block;">
-                                        <input type="checkbox" name="sections[{{ $i }}][questions][{{ $j }}][subquestions][{{ $k }}][lo][]" value="{{ $loOpt }}" @checked(in_array($loOpt, $sqLo))>
+                                    @php $sqLoAllowed = in_array($loOpt, $secLo) && in_array($loOpt, $qLo); @endphp
+                                    <label style="margin-right: 12px; display: inline-block; {{ $sqLoAllowed ? '' : 'opacity: 0.45; cursor: not-allowed;' }}">
+                                        <input type="checkbox" class="js-subquestion-lo" name="sections[{{ $i }}][questions][{{ $j }}][subquestions][{{ $k }}][lo][]" value="{{ $loOpt }}" @checked($sqLoAllowed && in_array($loOpt, $sqLo)) @disabled(!$sqLoAllowed)>
                                         {{ $loOpt }}
                                     </label>
                                 @endforeach
@@ -178,7 +177,41 @@
     <link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/mathquill/0.10.1/mathquill.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/mathquill4quill/mathquill4quill.css" rel="stylesheet">
-    <style>.ql-editor img { max-width: 100%; height: auto; }</style>
+    <style>
+        .ql-editor img { max-width: 100%; cursor: pointer; }
+        .img-resize-bubble {
+            position: absolute;
+            background: #2d3748;
+            color: #fff;
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            z-index: 1000;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.2);
+        }
+        .img-resize-bubble button {
+            background: #4a5568;
+            color: #fff;
+            border: 1px solid #718096;
+            padding: 2px 6px;
+            border-radius: 3px;
+            cursor: pointer;
+            font-size: 11px;
+        }
+        .img-resize-bubble button:hover {
+            background: #2b6cb0;
+        }
+        .img-resize-bubble input[type="number"] {
+            width: 50px;
+            padding: 2px 4px;
+            font-size: 11px;
+            border-radius: 3px;
+            border: 1px solid #718096;
+        }
+    </style>
 @endpush
 
 @push('scripts')
@@ -321,6 +354,70 @@
                 quill.clipboard.dangerouslyPasteHTML(textarea.value, 'silent');
             }
 
+            quill.on('text-change', function () {
+                if (typeof window.refreshExamWarnings === 'function') {
+                    window.refreshExamWarnings();
+                }
+            });
+
+            // Image click resize bubble
+            let activeBubble = null;
+            quill.root.addEventListener('click', function (e){
+                if (e.target && e.target.tagName === 'IMG'){
+                    const img = e.target;
+                    if (activeBubble) activeBubble.remove();
+
+                    const bubble = document.createElement('div');
+                    bubble.className = 'img-resize-bubble';
+                    bubble.innerHTML = `
+                        <span>Size:</span>
+                        <button type="button" data-w="150">Small</button>
+                        <button type="button" data-w="300">Medium</button>
+                        <button type="button" data-w="500">Large</button>
+                        <button type="button" data-w="100%">Full</button>
+                        <span>Width:</span>
+                        <input type="number" min="50" max="1000" value="${img.clientWidth || 300}">px
+                        <button type="button" data-close="1" style="background:#e53e3e;border-color:#c53030;">✕</button>
+                    `;
+                    document.body.appendChild(bubble);
+                    activeBubble = bubble;
+
+                    const rect = img.getBoundingClientRect();
+                    bubble.style.top = (window.scrollY + rect.top - 36) + 'px';
+                    bubble.style.left = (window.scrollX + rect.left) + 'px';
+
+                    bubble.addEventListener('click', function (be){
+                        const wBtn = be.target.closest('button[data-w]');
+                        if (wBtn){
+                            const val = wBtn.getAttribute('data-w');
+                            if (val === '100%'){
+                                img.style.width = '100%';
+                                img.setAttribute('width', '100%');
+                            } else {
+                                img.style.width = val + 'px';
+                                img.setAttribute('width', val);
+                            }
+                            bubble.querySelector('input').value = img.clientWidth;
+                        }
+                        if (be.target.closest('button[data-close]')){
+                            bubble.remove();
+                            activeBubble = null;
+                        }
+                    });
+
+                    const numInput = bubble.querySelector('input');
+                    numInput.addEventListener('input', function (){
+                        if (this.value > 0){
+                            img.style.width = this.value + 'px';
+                            img.setAttribute('width', this.value);
+                        }
+                    });
+                } else if (activeBubble && !e.target.closest('.img-resize-bubble')) {
+                    activeBubble.remove();
+                    activeBubble = null;
+                }
+            });
+
             editors.push({ quill: quill, textarea: textarea });
         });
 
@@ -330,6 +427,317 @@
                 e.textarea.value = (html === '<p><br></p>') ? '' : html;
             });
         });
+    })();
+
+    // Live-update totals bar
+    (function() {
+        var form = document.querySelector('form[action*="questions"]') || (document.querySelectorAll('form').length ? document.querySelectorAll('form')[document.querySelectorAll('form').length - 1] : null);
+        if (!form) return;
+
+        var totalPctSpan = null, totalPtsSpan = null;
+        // Find the summary bar spans by scanning for the two spans in the summary div
+        var summaryDiv = document.querySelector('div[style*="eef2f7"]');
+        if (summaryDiv) {
+            var spans = summaryDiv.querySelectorAll('span');
+            if (spans.length >= 2) { totalPctSpan = spans[0]; totalPtsSpan = spans[1]; }
+        }
+
+        function autoBalancePercentages(changedInput) {
+            var pctInputs = Array.from(form.querySelectorAll('input[name*="[percentage]"]'));
+            if (pctInputs.length < 2) return;
+
+            var val = parseFloat(changedInput.value);
+            if (isNaN(val)) return;
+            if (val < 0) { val = 0; changedInput.value = 0; }
+            if (val > 100) { val = 100; changedInput.value = 100; }
+
+            var idx = pctInputs.indexOf(changedInput);
+            if (idx === -1) return;
+
+            if (pctInputs.length === 2) {
+                var otherIdx = idx === 0 ? 1 : 0;
+                pctInputs[otherIdx].value = Math.round((100 - val) * 100) / 100;
+            } else {
+                // Adjust the next section (wrapping around) by subtracting remaining from 100
+                var targetIdx = (idx + 1) % pctInputs.length;
+                var otherSum = 0;
+                pctInputs.forEach(function(el, i) {
+                    if (i !== idx && i !== targetIdx) {
+                        otherSum += parseFloat(el.value) || 0;
+                    }
+                });
+                var remainder = Math.round((100 - val - otherSum) * 100) / 100;
+                if (remainder < 0) remainder = 0;
+                pctInputs[targetIdx].value = remainder;
+            }
+        }
+
+        function recalc() {
+            var pctInputs = form.querySelectorAll('input[name*="[percentage]"]');
+            var qPtInputs = form.querySelectorAll('input.js-question-points');
+
+            var totalPct = 0;
+            pctInputs.forEach(function(el) { totalPct += parseFloat(el.value) || 0; });
+            totalPct = Math.round(totalPct * 100) / 100;
+
+            var totalPts = 0;
+            qPtInputs.forEach(function(el) { totalPts += parseFloat(el.value) || 0; });
+            totalPts = Math.round(totalPts * 100) / 100;
+
+            if (totalPctSpan) {
+                var pctOk = totalPct === 100;
+                totalPctSpan.style.color = pctOk ? 'green' : 'red';
+                totalPctSpan.textContent = totalPct + '% / 100%';
+            }
+            if (totalPtsSpan) {
+                var ptsOk = totalPts === 100;
+                totalPtsSpan.style.color = ptsOk ? 'green' : 'red';
+                totalPtsSpan.textContent = totalPts + ' / 100';
+            }
+
+            var secBoxes = form.querySelectorAll('.js-section-box');
+            var hasMultipleSections = secBoxes.length > 1;
+            secBoxes.forEach(function(secBox) {
+                var zeroWarn = secBox.querySelector('.js-sec-zero-warning');
+                if (!zeroWarn) return;
+                var pctInput = secBox.querySelector('input[name*="[percentage]"]');
+                var secPct = parseFloat(pctInput?.value) || 0;
+                zeroWarn.style.display = (hasMultipleSections && secPct <= 0) ? 'inline' : 'none';
+            });
+
+            // Update per-question subquestion point totals
+            form.querySelectorAll('.js-question-box').forEach(function(qBox) {
+                var subqBadge = qBox.querySelector('.js-subq-total');
+                if (!subqBadge) return;
+
+                var qPtInput = qBox.querySelector('input.js-question-points');
+                var qPts = Math.round(((parseFloat(qPtInput?.value) || 0) * 100)) / 100;
+                var subPtsInputs = qBox.querySelectorAll('input.js-subquestion-points');
+                var subSum = 0;
+                var allSubPositive = true;
+                subPtsInputs.forEach(function(el) {
+                    var v = parseFloat(el.value) || 0;
+                    if (v <= 0) allSubPositive = false;
+                    subSum += v;
+                });
+                subSum = Math.round(subSum * 100) / 100;
+
+                var subOk = qPts > 0 && allSubPositive && subSum === qPts;
+                subqBadge.style.color = subOk ? 'green' : 'red';
+                subqBadge.textContent = 'Subquestion Points: ' + subSum + ' / ' + qPts;
+            });
+        }
+
+        function syncQuestionLoAvailability(qBox) {
+            var allowed = new Set();
+            qBox.querySelectorAll('input.js-question-lo:checked:not(:disabled)').forEach(function(cb) {
+                allowed.add(cb.value);
+            });
+
+            qBox.querySelectorAll('input.js-subquestion-lo').forEach(function(cb) {
+                var isAllowed = allowed.has(cb.value);
+                cb.disabled = !isAllowed;
+                if (!isAllowed) {
+                    cb.checked = false;
+                }
+                var label = cb.closest('label');
+                if (label) {
+                    label.style.opacity = isAllowed ? '1' : '0.45';
+                    label.style.cursor = isAllowed ? 'pointer' : 'not-allowed';
+                }
+            });
+        }
+
+        function syncSectionLoAvailability(secBox) {
+            var allowed = new Set();
+            secBox.querySelectorAll('input.js-section-lo:checked').forEach(function(cb) {
+                allowed.add(cb.value);
+            });
+
+            secBox.querySelectorAll('input.js-question-lo').forEach(function(cb) {
+                var isAllowed = allowed.has(cb.value);
+                cb.disabled = !isAllowed;
+                if (!isAllowed) {
+                    cb.checked = false;
+                }
+                var label = cb.closest('label');
+                if (label) {
+                    label.style.opacity = isAllowed ? '1' : '0.45';
+                    label.style.cursor = isAllowed ? 'pointer' : 'not-allowed';
+                }
+            });
+
+            secBox.querySelectorAll('.js-question-box').forEach(syncQuestionLoAvailability);
+        }
+
+        function hasEditorContent(container, textareaSelector) {
+            var editor = container.querySelector('.ql-editor');
+            if (editor) {
+                return editor.innerText.trim() !== '' || editor.querySelector('img') !== null;
+            }
+            var ta = container.querySelector(textareaSelector);
+            return ta ? ta.value.trim() !== '' : false;
+        }
+
+        function collectExamIssues(targetForm) {
+            var issues = [];
+            var pctInputs = targetForm.querySelectorAll('input[name*="[percentage]"]');
+            var qPtInputs = targetForm.querySelectorAll('input.js-question-points');
+
+            var totalPct = 0;
+            pctInputs.forEach(function(el) { totalPct += parseFloat(el.value) || 0; });
+
+            var totalPts = 0;
+            qPtInputs.forEach(function(el) { totalPts += parseFloat(el.value) || 0; });
+
+            var roundedPct = Math.round(totalPct * 100) / 100;
+            var roundedPts = Math.round(totalPts * 100) / 100;
+
+            if (roundedPts !== 100) {
+                issues.push('Total Question Points is ' + roundedPts + ' / 100 (must be exactly 100).');
+            }
+            if (roundedPct !== 100) {
+                issues.push('Total Section Percentage is ' + roundedPct + '% / 100% (must be exactly 100%).');
+            }
+
+            var secBoxes = targetForm.querySelectorAll('.js-section-box');
+            var multipleSections = secBoxes.length > 1;
+            secBoxes.forEach(function(secBox) {
+                var secNum = secBox.dataset.secNum;
+                var pctInput = secBox.querySelector('input[name*="[percentage]"]');
+                var secPct = parseFloat(pctInput?.value) || 0;
+                if (multipleSections && secPct <= 0) {
+                    issues.push('Section ' + secNum + ' percentage cannot be 0%.');
+                }
+                var secLoChecked = secBox.querySelectorAll('input.js-section-lo:checked');
+                if (secLoChecked.length === 0) {
+                    issues.push('Section ' + secNum + ' must have at least one LO selected.');
+                }
+            });
+
+            targetForm.querySelectorAll('.js-question-box').forEach(function(qBox) {
+                var secNum = qBox.dataset.secNum;
+                var qNum = qBox.dataset.qNum;
+                var qPtInput = qBox.querySelector('input.js-question-points');
+                var qPts = Math.round(((parseFloat(qPtInput?.value) || 0) * 100)) / 100;
+
+                var qTextarea = qBox.querySelector('textarea[name$="[question]"]');
+                var qHasText = (qTextarea && qTextarea.parentElement)
+                    ? hasEditorContent(qTextarea.parentElement, 'textarea[name$="[question]"]')
+                    : false;
+                if (!qHasText) {
+                    issues.push('Question ' + secNum + '.' + qNum + ' text cannot be empty.');
+                }
+
+                if (qPts <= 0) {
+                    issues.push('Question ' + secNum + '.' + qNum + ' points must be greater than 0.');
+                }
+
+                var qLoChecked = qBox.querySelectorAll('input[name*="[lo][]"]:not([name*="[subquestions]"]):checked');
+                if (qLoChecked.length === 0) {
+                    issues.push('Question ' + secNum + '.' + qNum + ' must have at least one LO selected.');
+                }
+
+                var subqBoxes = qBox.querySelectorAll('.js-subquestion-box');
+                if (subqBoxes.length > 0) {
+                    var subSum = 0;
+                    subqBoxes.forEach(function(sqBox) {
+                        var sqLetter = sqBox.dataset.sqLetter;
+                        var sqPtInput = sqBox.querySelector('input.js-subquestion-points');
+                        var sqPts = parseFloat(sqPtInput?.value) || 0;
+                        subSum += sqPts;
+
+                        var sqTextarea = sqBox.querySelector('textarea[name$="[text]"]');
+                        var sqHasText = (sqTextarea && sqTextarea.parentElement)
+                            ? hasEditorContent(sqTextarea.parentElement, 'textarea[name$="[text]"]')
+                            : false;
+                        if (!sqHasText) {
+                            issues.push('Subquestion ' + secNum + '.' + qNum + '.' + sqLetter + ' text cannot be empty.');
+                        }
+
+                        if (sqPts <= 0) {
+                            issues.push('Subquestion ' + secNum + '.' + qNum + '.' + sqLetter + ' points cannot be empty or 0.');
+                        }
+                        var sqLoChecked = sqBox.querySelectorAll('input[name*="[lo][]"]:checked');
+                        if (sqLoChecked.length === 0) {
+                            issues.push('Subquestion ' + secNum + '.' + qNum + '.' + sqLetter + ' must have at least one LO selected.');
+                        }
+                    });
+                    subSum = Math.round(subSum * 100) / 100;
+                    if (qPts > 0 && subSum !== qPts) {
+                        issues.push('Subquestions for Question ' + secNum + '.' + qNum + ' total ' + subSum + ' points, which must equal Question ' + secNum + '.' + qNum + ' points (' + qPts + ').');
+                    }
+                }
+            });
+
+            return issues;
+        }
+
+        function updateWarningBox() {
+            var box = document.getElementById('exam-warning-box');
+            var list = document.getElementById('exam-warning-list');
+            if (!box || !list) return;
+
+            var issues = collectExamIssues(form);
+            if (issues.length === 0) {
+                box.style.display = 'none';
+                list.innerHTML = '';
+                return;
+            }
+
+            list.innerHTML = '';
+            issues.forEach(function(msg) {
+                var li = document.createElement('li');
+                li.textContent = msg;
+                list.appendChild(li);
+            });
+            box.style.display = 'block';
+        }
+
+        window.refreshExamWarnings = updateWarningBox;
+
+        // Run once on load to ensure spans and LO checkboxes reflect current inputs
+        recalc();
+        form.querySelectorAll('.js-section-box').forEach(syncSectionLoAvailability);
+        updateWarningBox();
+
+        form.addEventListener('change', function(e) {
+            if (e.target.matches('input.js-section-lo')) {
+                var secBox = e.target.closest('.js-section-box');
+                if (secBox) syncSectionLoAvailability(secBox);
+            } else if (e.target.matches('input.js-question-lo')) {
+                var qBox = e.target.closest('.js-question-box');
+                if (qBox) syncQuestionLoAvailability(qBox);
+            }
+            updateWarningBox();
+        });
+
+        form.addEventListener('input', function(e) {
+            if (e.target.matches('input[name*="[percentage]"]')) {
+                autoBalancePercentages(e.target);
+                recalc();
+            } else if (e.target.matches('input[name*="[points]"]')) {
+                recalc();
+            }
+            updateWarningBox();
+        });
+
+        // Global confirmation handler before submitting to SCC or saving changes
+        window.confirmSubmitExam = function(btn) {
+            var targetForm = btn.closest('form') || form;
+            var errors = collectExamIssues(targetForm);
+
+            if (errors.length > 0) {
+                alert("⚠️ CANNOT SUBMIT EXAM:\n\n" + errors.map(function(e) { return '• ' + e; }).join("\n") + "\n\nPlease fix these issues before submitting.");
+                return false;
+            }
+
+            var promptMsg = (btn.value === 'submit' && btn.innerText.includes('SCC'))
+                ? 'Are you sure you want to submit these exam questions to SCC?'
+                : 'Are you sure you want to save changes to this exam?';
+
+            return confirm(promptMsg);
+        };
     })();
     </script>
 @endpush

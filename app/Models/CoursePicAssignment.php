@@ -18,7 +18,7 @@ class CoursePicAssignment extends Model
         'shift_2'   => 'Shift 2',
     ];
 
-    protected $fillable = ['course_id', 'class_type', 'custom_label', 'lecturer_id', 'assigned_by'];
+    protected $fillable = ['course_id', 'class_type', 'academic_period', 'custom_label', 'lecturer_id', 'assigned_by'];
 
     public function course(): BelongsTo
     {

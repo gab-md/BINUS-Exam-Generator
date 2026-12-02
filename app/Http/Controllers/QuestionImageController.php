@@ -15,6 +15,14 @@ class QuestionImageController extends Controller
 
         $path = $request->file('image')->store('question-images', 'public');
 
-        return response()->json(['url' => Storage::disk('public')->url($path)]);
+        return response()->json(['url' => '/storage/' . $path]);
+    }
+
+    public function show(string $filename)
+    {
+        $diskPath = 'question-images/' . basename($filename);
+        abort_unless(Storage::disk('public')->exists($diskPath), 404);
+
+        return response()->file(Storage::disk('public')->path($diskPath));
     }
 }

@@ -22,7 +22,14 @@
                 <td>{{ $question->courseLabel() }}</td>
                 <td>{{ $question->lecturer?->name }}</td>
                 <td>
-                    <a href="{{ route('questions.show', $question) }}">View</a>
+                    <a href="{{ route('questions.preview.saved', $question) }}" target="_blank">Preview</a>
+                    @if($hasDdps)
+                        <form method="POST" action="{{ route('questions.generate', $question) }}" style="display:inline; margin-left: 8px;" onsubmit="return confirm('Generate this exam?')">
+                            @csrf
+                            <button type="submit">Generate</button>
+                        </form>
+                    @endif
+                    <a href="{{ route('questions.preview.saved.docx', $question) }}">Word</a>
                 </td>
             </tr>
         @empty
@@ -48,7 +55,12 @@
                 <td>{{ $question->statusLabel() }}</td>
                 <td>{{ $question->status === 'revision_requested' ? $question->deputy_notes : '-' }}</td>
                 <td>
-                    <a href="{{ route('questions.show', $question) }}">View</a>
+                    <a href="{{ route('questions.preview.saved', $question) }}" target="_blank">Preview</a>
+                    <form method="POST" action="{{ route('questions.approve', $question) }}" style="display:inline; margin-left: 8px;" onsubmit="return confirm('Approve this exam and send to Deputy?')">
+                        @csrf
+                        <button type="submit">Approve</button>
+                    </form>
+                    <a href="{{ route('questions.preview.saved.docx', $question) }}">Word</a>
                 </td>
             </tr>
         @empty

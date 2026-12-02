@@ -22,7 +22,12 @@
                 <td>{{ $job->examQuestion?->courseLabel() }}</td>
                 <td>{{ $job->statusLabel() }}</td>
                 <td>{{ $job->examQuestion?->finalized_at?->format('Y-m-d H:i') }}</td>
-                <td><a href="{{ route('copy-center.show', $job) }}">View</a></td>
+                <td>
+                    <a href="{{ route('copy-center.show', $job) }}">View</a>
+                    @if($job->examQuestion)
+                        | <a href="{{ route('questions.preview.saved', $job->examQuestion) }}" target="_blank">Preview</a>
+                    @endif
+                </td>
             </tr>
         @empty
             <tr><td colspan="5">No finalized exams yet.</td></tr>

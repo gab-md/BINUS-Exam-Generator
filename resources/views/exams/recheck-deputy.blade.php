@@ -23,7 +23,8 @@
                 <td>{{ $question->lecturer?->name }}</td>
                 <td>{{ $question->statusLabel() }}@if($question->copyCenterJob) (Copy Center: {{ $question->copyCenterJob->statusLabel() }})@endif</td>
                 <td>
-                    <a href="{{ route('questions.show', $question) }}">View</a>
+                    <a href="{{ route('questions.preview.saved', $question) }}" target="_blank">Preview</a>
+                    <a href="{{ route('questions.preview.saved.docx', $question) }}">Word</a>
                 </td>
             </tr>
         @empty

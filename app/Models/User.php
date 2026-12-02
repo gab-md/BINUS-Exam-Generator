@@ -8,7 +8,7 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 
 class User extends Authenticatable
 {
-    protected $fillable = ['name', 'email', 'password', 'role', 'must_change_password'];
+    protected $fillable = ['name', 'email', 'password', 'role', 'must_change_password', 'lecturer_code'];
 
     protected $hidden = ['password', 'remember_token'];
 
@@ -24,6 +24,11 @@ class User extends Authenticatable
     public function taughtCourses(): BelongsToMany
     {
         return $this->belongsToMany(Course::class, 'course_lecturer', 'user_id', 'course_id');
+    }
+
+    public function courses(): BelongsToMany
+    {
+        return $this->taughtCourses();
     }
 
     public function picAssignments(): HasMany

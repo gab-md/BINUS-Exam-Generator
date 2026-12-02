@@ -1,0 +1,127 @@
+@push('scripts')
+<script>
+(function () {
+    const PREVIEW_URL = @json(route('questions.preview'));
+    const DOCX_URL = @json(route('questions.preview.docx'));
+    const MATHJAX_SRC = 'https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js';
+    const PT_PER_EX = 4.31;
+    let mathjaxReady = null;
+
+    function loadMathJax(){
+        if (mathjaxReady) return mathjaxReady;
+        window.MathJax = { svg: { fontCache: 'none' }, startup: { typeset: false } };
+        mathjaxReady = new Promise(function (resolve, reject){
+            const s = document.createElement('script');
+            s.src = MATHJAX_SRC;
+            s.async = true;
+            s.onload = function () { window.MathJax.startup.promise.then(resolve, reject); };
+            s.onerror = function () { reject(new Error('MathJax failed to load')); };
+            document.head.appendChild(s);
+        });
+        return mathjaxReady;
+    }
+
+    function formulaToSvg(latex){
+        const svg = window.MathJax.tex2svg(latex, { display: false }).querySelector('svg');
+        const w = parseFloat(svg.getAttribute('width'));
+        const h = parseFloat(svg.getAttribute('height'));
+        const va = parseFloat((svg.style.verticalAlign || '0').replace('ex', '')) || 0;
+        svg.setAttribute('width', (w * PT_PER_EX).toFixed(2) + 'pt');
+        svg.setAttribute('height', (h * PT_PER_EX).toFixed(2) + 'pt');
+        svg.removeAttribute('style');
+        svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        return { svg: svg.outerHTML, va: va * PT_PER_EX };
+    }
+
+    function svgToPng(svgText){
+        const w = parseFloat((svgText.match(/\swidth="([\d.]+)pt"/) || [])[1]);
+        const h = parseFloat((svgText.match(/\sheight="([\d.]+)pt"/) || [])[1]);
+        if (!w || !h) return Promise.reject(new Error('no size'));
+        const scale = 4 * 96 / 72;
+        return new Promise(function (resolve, reject){
+            const img = new Image();
+            img.onload = function () {
+                const c = document.createElement('canvas');
+                c.width = Math.max(1, Math.round(w * scale));
+                c.height = Math.max(1, Math.round(h * scale));
+                c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                resolve({ png: c.toDataURL('image/png'), w: w, h: h });
+            };
+            img.onerror = function () { reject(new Error('svg render failed')); };
+            img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText.replace(/currentColor/g, '#000000'));
+        });
+    }
+
+    document.addEventListener('click', async function (e){
+        const btn = e.target.closest('.js-preview, .js-preview-docx');
+        if (!btn) return;
+
+        const asDocx = btn.classList.contains('js-preview-docx');
+        const form = btn.form || btn.closest('form');
+        let win = null;
+        if (!asDocx){
+            win = window.open('', 'exam-preview');
+            if (!win) { alert('Please allow pop-ups for this site to see the preview.'); return; }
+            win.document.write('<p style="font-family:sans-serif">Generating preview…</p>');
+        }
+        btn.disabled = true;
+
+        try {
+            const latexSet = new Set();
+            form.querySelectorAll('textarea.rich-editor').forEach(function (ta){
+                const container = ta.nextElementSibling && ta.nextElementSibling.nextElementSibling;
+                const quill = container && window.Quill ? window.Quill.find(container) : null;
+                if (quill){
+                    const html = quill.root.innerHTML;
+                    ta.value = (html === '<p><br></p>') ? '' : html;
+                }
+                new DOMParser().parseFromString(ta.value, 'text/html')
+                    .querySelectorAll('.ql-formula').forEach(function (el){
+                        const latex = el.getAttribute('data-value');
+                        if (latex) latexSet.add(latex);
+                    });
+            });
+
+            const svgs = {};
+            if (latexSet.size){
+                try {
+                    await loadMathJax();
+                    latexSet.forEach(function (latex){
+                        try { svgs[latex] = formulaToSvg(latex); } catch (err) {  }
+                    });
+                } catch (err){  }
+            }
+
+            const data = new FormData(form);
+            if (asDocx){
+                const pngs = {};
+                for (const latex of Object.keys(svgs)){
+                    try { pngs[latex] = await svgToPng(svgs[latex].svg); } catch (err) {  }
+                }
+                data.set('formula_pngs', JSON.stringify(pngs));
+            } else{
+                data.set('formula_svgs', JSON.stringify(svgs));
+            }
+            const f = document.createElement('form');
+            f.method = 'POST';
+            f.action = asDocx ? DOCX_URL : PREVIEW_URL;
+            if (!asDocx) f.target = 'exam-preview';
+            f.style.display = 'none';
+            for (const pair of data.entries()){
+                if (typeof pair[1] !== 'string') continue;
+                const input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = pair[0];
+                input.value = pair[1];
+                f.appendChild(input);
+            }
+            document.body.appendChild(f);
+            f.submit();
+            f.remove();
+        } finally{
+            btn.disabled = false;
+        }
+    });
+})();
+</script>
+@endpush

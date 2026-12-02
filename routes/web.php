@@ -23,7 +23,7 @@ Route::middleware('auth')->group(function () {
 });
 
 // ---------- The app ----------
-Route::middleware(['auth', 'password.changed'])->group(function () {
+Route::middleware(['auth', 'password.changed', 'pic'])->group(function () {
     // Default page per role: SCC -> exam generate, Deputy -> exam recheck, Lecturer -> documents
     Route::get('/', [PageController::class, 'home'])->name('home');
 
@@ -41,19 +41,31 @@ Route::middleware(['auth', 'password.changed'])->group(function () {
         Route::get('/questions', [PageController::class, 'questions'])->name('questions.index');
         Route::get('/questions/create', [PageController::class, 'createQuestion'])->name('questions.create');
         Route::post('/questions', [PageController::class, 'storeQuestion'])->name('questions.store');
+        Route::delete('/questions/{question}/draft', [PageController::class, 'deleteDraft'])->whereNumber('question')->name('questions.draft.destroy');
+        Route::post('questions/preview', [PageController::class, 'previewQuestion'])->name('questions.preview');
+        Route::post('questions/preview/docx', [PageController::class, 'previewQuestionDocx'])->name('questions.preview.docx');
     });
 
     // Lecturer: Upload images in text editor
     Route::post('/questions/images', [QuestionImageController::class, 'store'])
         ->middleware('role:lecturer,lecturer_pic')
         ->name('questions.images.store');
+    Route::get('/storage/question-images/{filename}', [QuestionImageController::class, 'show'])
+        ->where('filename', '[A-Za-z0-9._-]+')
+        ->name('questions.images.show');
 
     // View one exam (lecturer: own exams; SCC/Deputy: everything submitted)
     Route::get('/questions/{question}', [PageController::class, 'showQuestion'])->whereNumber('question')->name('questions.show');
 
+    // Preview saved exam (lecturer for own exam, SCC/Deputy for all)
+    Route::get('/questions/{question}/preview', [PageController::class, 'previewSavedQuestion'])
+        ->whereNumber('question')->name('questions.preview.saved');
+
+    Route::get('/questions/{question}/preview/docx', [PageController::class, 'previewSavedQuestionDocx'])
+        ->whereNumber('question')->name('questions.preview.saved.docx');
+
     // SCC and Deputy can revise / update exam content
     Route::middleware('role:scc,deputy')->group(function () {
-        Route::get('/questions/{question}/edit', [PageController::class, 'editQuestion'])->whereNumber('question')->name('questions.edit');
         Route::put('/questions/{question}', [PageController::class, 'updateQuestion'])->whereNumber('question')->name('questions.update');
         Route::get('/exam-recheck', [PageController::class, 'examRecheck'])->name('exam-recheck');
     });

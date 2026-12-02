@@ -14,7 +14,7 @@ class ExamDocument extends Model
         'MEETING_LIST' => 'Lecturer Meeting List',
     ];
 
-    protected $fillable = ['type', 'course_id', 'title', 'file_path', 'original_name', 'uploaded_by'];
+    protected $fillable = ['type', 'academic_period', 'course_id', 'title', 'file_path', 'original_name', 'uploaded_by'];
 
     public function course(): BelongsTo
     {

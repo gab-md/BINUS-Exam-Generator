@@ -10,6 +10,21 @@
     <p role="alert"><strong>Deputy notes:</strong> {{ $question->deputy_notes }}</p>
 @endif
 
+<p>Reference:
+    @if(!empty($coDocument))
+        <a href="{{ route('documents.view', $coDocument) }}" target="_blank">Course Outline</a>
+    @else
+        Course Outline
+    @endif
+    and
+    @if(!empty($ddps))
+        <a href="{{ route('documents.view', $ddps) }}" target="_blank">DDPS</a>
+    @else
+        DDPS
+    @endif
+    from <a href="{{ route('documents.index') }}">Documents</a>
+</p>
+
 <form method="POST" action="{{ route('questions.update', $question) }}">
     @csrf
     @method('PUT')
