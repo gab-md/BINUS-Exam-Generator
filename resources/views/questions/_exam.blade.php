@@ -68,5 +68,4 @@
         @endforeach
     </div>
 @empty
-    <p>This exam has no content yet.</p>
 @endforelse

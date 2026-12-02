@@ -10,11 +10,6 @@
     }
 @endphp
 
-<div id="exam-warning-box" style="display: none; background-color: #fff3cd; border: 1px solid #ffeeba; color: #856404; padding: 10px 14px; margin-bottom: 15px; border-radius: 4px;">
-    <strong>Warning:</strong>
-    <ul id="exam-warning-list" style="margin: 6px 0 0 18px; padding: 0;"></ul>
-</div>
-
 <div style="margin-bottom: 15px; font-weight: bold; padding: 10px; background: #eef2f7; border-radius: 4px;">
     Total Section Percentage: <span style="{{ round($totalSecPercentage, 2) != 100 ? 'color: red;' : 'color: green;' }}">{{ $totalSecPercentage }}% / 100%</span>
     &nbsp;|&nbsp;
@@ -27,13 +22,13 @@
         $secPercentage = $section['percentage'] ?? (count($sections) === 1 ? 100 : 0);
         $questions = $section['questions'] ?? $section['subsections'] ?? [];
     @endphp
-    <fieldset class="js-section-box" data-sec-num="{{ $i + 1 }}" style="margin-bottom: 25px; padding: 15px; border: 2px solid #ccc; border-radius: 6px;">
+    <fieldset class="js-section-box" data-sec-num="{{ $i + 1 }}" style="margin-bottom: 25px; padding: 8px 15px 15px 15px; border: 2px solid #ccc; border-radius: 6px;">
         <legend>
             <strong style="font-size: 1.1em;">Section {{ $i + 1 }}</strong>
             <button type="submit" name="action" value="remove_section_{{ $i }}" onclick="return confirm('Are you sure you want to remove Section {{ $i + 1 }}?')" style="color: red; margin-left: 12px; cursor: pointer;">Remove Section</button>
         </legend>
 
-        <p>
+        <p style="margin-top: 4px;">
             <label for="s{{ $i }}_title"><strong>Section Type</strong></label><br>
             <select id="s{{ $i }}_title" name="sections[{{ $i }}][title]" required>
                 @php
@@ -108,8 +103,8 @@
                 <div style="margin-left: 20px; margin-top: 10px;">
                     @if($hasSubqs)
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                            <h5 style="margin: 5px 0; color: #2c5282;">Subquestions for Question {{ $j + 1 }}:</h5>
-                            <span class="js-subq-total" style="font-size: 0.9em; font-weight: bold; color: {{ ($qPts > 0 && round($sqPtsSum, 2) == round($qPts, 2)) ? 'green' : 'red' }};">
+                            <h5 style="margin: 5px 0; font-size: 0.95em; color: #2c5282;">Subquestions for Question {{ $j + 1 }}:</h5>
+                            <span class="js-subq-total" style="font-size: 0.95em; font-weight: bold; color: {{ ($qPts > 0 && round($sqPtsSum, 2) == round($qPts, 2)) ? 'green' : 'red' }};">
                                 Subquestion Points: {{ $sqPtsSum }} / {{ $qPts }}
                             </span>
                         </div>
@@ -149,7 +144,7 @@
                         </div>
                     @endforeach
 
-                    <button type="submit" name="action" value="add_subquestion_{{ $i }}_{{ $j }}" style="background: #edf2f7; border: 1px solid #cbd5e0; padding: 4px 10px; cursor: pointer; border-radius: 4px; font-size: 0.9em;">
+                    <button type="submit" name="action" value="add_subquestion_{{ $i }}_{{ $j }}" class="bm-btn-neutral" style="padding: 4px 10px; font-size: 0.9em;">
                         + Add Subquestion ({{ $j + 1 }}.{{ chr(97 + count($subquestions)) }})
                     </button>
                 </div>
@@ -157,7 +152,7 @@
         @endforeach
 
         <p style="margin-top: 15px;">
-            <button type="submit" name="action" value="add_question_{{ $i }}" style="background: #ebf8ff; border: 1px solid #bee3f8; padding: 6px 14px; cursor: pointer; border-radius: 4px; font-weight: 500;">
+            <button type="submit" name="action" value="add_question_{{ $i }}" class="bm-btn-neutral" style="padding: 6px 14px;">
                 + Add Question to Section {{ $i + 1 }}
             </button>
         </p>
@@ -165,7 +160,7 @@
 @endforeach
 
 <p>
-    <button type="submit" name="action" value="add_section" style="padding: 8px 16px; font-size: 1em; cursor: pointer;">
+    <button type="submit" name="action" value="add_section" class="bm-btn-neutral" style="padding: 8px 16px; font-size: 1em; cursor: pointer;">
         + Add New Section
     </button>
 </p>
@@ -177,6 +172,25 @@
     <link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/mathquill/0.10.1/mathquill.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/mathquill4quill/mathquill4quill.css" rel="stylesheet">
+    <style>
+        .ql-editor { font-size: 12pt; }
+        .ql-snow .ql-picker.ql-size .ql-picker-label:not([data-value])::before {
+            content: '12pt' !important;
+        }
+        .ql-snow .ql-picker.ql-size .ql-picker-item:not([data-value]) {
+            display: none;
+        }
+        .ql-snow .ql-picker.ql-size .ql-picker-label[data-value]::before,
+        .ql-snow .ql-picker.ql-size .ql-picker-item[data-value]::before {
+            content: attr(data-value) !important;
+        }
+        .ql-snow .ql-picker.ql-font { width: 155px; }
+        .ql-snow .ql-picker.ql-font .ql-picker-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 18px; }
+        .ql-snow .ql-picker.ql-font .ql-picker-label[data-value]::before,
+        .ql-snow .ql-picker.ql-font .ql-picker-item[data-value]::before {
+            content: attr(data-value) !important;
+        }
+    </style>
     <style>
         .ql-editor img { max-width: 100%; cursor: pointer; }
         .img-resize-bubble {
@@ -228,6 +242,12 @@
         if (!textareas.length) return;
 
         Quill.register({ 'modules/better-table': quillBetterTable }, true);
+        const FontStyle = Quill.import('attributors/style/font');
+        FontStyle.whitelist = ['Times New Roman', 'Georgia', 'Verdana', 'Tahoma', 'Courier New'];
+        Quill.register(FontStyle, true);
+        const SizeStyle = Quill.import('attributors/style/size');
+        SizeStyle.whitelist = ['8pt', '9pt', '10pt', '12pt', '14pt', '16pt', '18pt', '20pt', '24pt'];
+        Quill.register(SizeStyle, true);
         const enableMathQuill = mathquill4quill();
         const editors = [];
 
@@ -240,8 +260,6 @@
                     <button type="button" class="ql-strike"></button>
                     <button type="button" class="ql-script" value="sub"></button>
                     <button type="button" class="ql-script" value="super"></button>
-                    <select class="ql-size"></select>
-                    <select class="ql-font"></select>
                     <button type="button" class="ql-clean"></button>
                 </span>
                 <span class="ql-formats">
@@ -253,7 +271,35 @@
                     <button type="button" class="ql-image"></button>
                     <button type="button" class="insert-table" style="width:auto">Table</button>
                 </span>
-                <select class="ql-header"><option value="1"></option><option value="2"></option><option selected></option></select>
+                <span class="ql-formats">
+                    <select class="ql-font">
+                        <option selected></option>
+                        <option value="Times New Roman">Times New Roman</option>
+                        <option value="Georgia">Georgia</option>
+                        <option value="Verdana">Verdana</option>
+                        <option value="Tahoma">Tahoma</option>
+                        <option value="Courier New">Courier New</option>
+                    </select>
+                    <select class="ql-size">
+                        <option value="8pt">8pt</option>
+                        <option value="9pt">9pt</option>
+                        <option value="10pt">10pt</option>
+                        <option value="12pt">12pt</option>
+                        <option selected></option>
+                        <option value="14pt">14pt</option>
+                        <option value="16pt">16pt</option>
+                        <option value="18pt">18pt</option>
+                        <option value="20pt">20pt</option>
+                        <option value="24pt">24pt</option>
+                    </select>
+                    <select class="ql-header">
+                        <option value="1"></option>
+                        <option value="2"></option>
+                        <option value="3"></option>
+                        <option value="4"></option>
+                        <option selected></option>
+                    </select>
+                </span>
                 <button type="button" class="ql-blockquote"></button>
                 <button type="button" class="ql-code-block"></button>
                 <button type="button" class="ql-indent" value="-1"></button>
@@ -354,12 +400,6 @@
                 quill.clipboard.dangerouslyPasteHTML(textarea.value, 'silent');
             }
 
-            quill.on('text-change', function () {
-                if (typeof window.refreshExamWarnings === 'function') {
-                    window.refreshExamWarnings();
-                }
-            });
-
             // Image click resize bubble
             let activeBubble = null;
             quill.root.addEventListener('click', function (e){
@@ -421,12 +461,13 @@
             editors.push({ quill: quill, textarea: textarea });
         });
 
-        textareas[0].form.addEventListener('submit', function (){
+        window.syncExamQuillEditors = function (){
             editors.forEach(function (e){
                 const html = e.quill.root.innerHTML;
                 e.textarea.value = (html === '<p><br></p>') ? '' : html;
             });
-        });
+        };
+        textareas[0].form.addEventListener('submit', window.syncExamQuillEditors);
     })();
 
     // Live-update totals bar
@@ -613,6 +654,9 @@
                 if (secLoChecked.length === 0) {
                     issues.push('Section ' + secNum + ' must have at least one LO selected.');
                 }
+                if (secBox.querySelectorAll('.js-question-box').length === 0) {
+                    issues.push('Section ' + secNum + ' needs at least one question.');
+                }
             });
 
             targetForm.querySelectorAll('.js-question-box').forEach(function(qBox) {
@@ -673,33 +717,9 @@
             return issues;
         }
 
-        function updateWarningBox() {
-            var box = document.getElementById('exam-warning-box');
-            var list = document.getElementById('exam-warning-list');
-            if (!box || !list) return;
-
-            var issues = collectExamIssues(form);
-            if (issues.length === 0) {
-                box.style.display = 'none';
-                list.innerHTML = '';
-                return;
-            }
-
-            list.innerHTML = '';
-            issues.forEach(function(msg) {
-                var li = document.createElement('li');
-                li.textContent = msg;
-                list.appendChild(li);
-            });
-            box.style.display = 'block';
-        }
-
-        window.refreshExamWarnings = updateWarningBox;
-
         // Run once on load to ensure spans and LO checkboxes reflect current inputs
         recalc();
         form.querySelectorAll('.js-section-box').forEach(syncSectionLoAvailability);
-        updateWarningBox();
 
         form.addEventListener('change', function(e) {
             if (e.target.matches('input.js-section-lo')) {
@@ -709,7 +729,6 @@
                 var qBox = e.target.closest('.js-question-box');
                 if (qBox) syncQuestionLoAvailability(qBox);
             }
-            updateWarningBox();
         });
 
         form.addEventListener('input', function(e) {
@@ -719,8 +738,23 @@
             } else if (e.target.matches('input[name*="[points]"]')) {
                 recalc();
             }
-            updateWarningBox();
         });
+
+        function submitFormWithAction(targetForm, actionVal) {
+            if (typeof window.syncExamQuillEditors === 'function') {
+                window.syncExamQuillEditors();
+            }
+            var hidden = targetForm.querySelector('input[type="hidden"][name="action"].js-modal-action');
+            if (!hidden) {
+                hidden = document.createElement('input');
+                hidden.type = 'hidden';
+                hidden.name = 'action';
+                hidden.className = 'js-modal-action';
+                targetForm.appendChild(hidden);
+            }
+            hidden.value = actionVal;
+            targetForm.submit();
+        }
 
         // Global confirmation handler before submitting to SCC or saving changes
         window.confirmSubmitExam = function(btn) {
@@ -728,7 +762,16 @@
             var errors = collectExamIssues(targetForm);
 
             if (errors.length > 0) {
-                alert("⚠️ CANNOT SUBMIT EXAM:\n\n" + errors.map(function(e) { return '• ' + e; }).join("\n") + "\n\nPlease fix these issues before submitting.");
+                if (typeof window.showBinusModal === 'function') {
+                    window.showBinusModal({
+                        title: 'Attention!',
+                        message: 'Please fix these issues before submitting:',
+                        items: errors,
+                        confirmText: 'OK'
+                    });
+                } else {
+                    alert("Attention!\n\n" + errors.map(function(e) { return '• ' + e; }).join("\n") + "\n\nPlease fix these issues before submitting.");
+                }
                 return false;
             }
 
@@ -736,8 +779,68 @@
                 ? 'Are you sure you want to submit these exam questions to SCC?'
                 : 'Are you sure you want to save changes to this exam?';
 
+            if (typeof window.showBinusModal === 'function') {
+                window.showBinusModal({
+                    title: 'Confirm Submission',
+                    message: promptMsg,
+                    showCancel: true,
+                    confirmText: 'Submit',
+                    cancelText: 'Cancel',
+                    onConfirm: function () {
+                        submitFormWithAction(targetForm, btn.value || 'submit');
+                    }
+                });
+                return false;
+            }
+
             return confirm(promptMsg);
         };
+
+        document.addEventListener('click', function (e) {
+            var link = e.target.closest('a[href]');
+            if (!link) return;
+            var href = link.getAttribute('href') || '';
+            if (!href || href.startsWith('#') || (link.target && link.target !== '_self')) return;
+            if (!href.includes('/documents')) return;
+
+            e.preventDefault();
+            if (typeof window.showBinusModal === 'function') {
+                window.showBinusModal({
+                    title: 'Unsaved Changes',
+                    message: 'Make sure you save your draft before leaving this page, or any unsaved changes will be lost.',
+                    showCancel: true,
+                    confirmText: 'Leave Page',
+                    cancelText: 'Stay',
+                    onConfirm: function () {
+                        window.location.href = link.href;
+                    }
+                });
+            } else if (confirm('Make sure you save your draft before leaving this page. Leave anyway?')) {
+                window.location.href = link.href;
+            }
+        });
+
+        var logoutForm = document.querySelector('form[action$="/logout"]');
+        if (logoutForm) {
+            logoutForm.onsubmit = null;
+            logoutForm.addEventListener('submit', function (e) {
+                e.preventDefault();
+                if (typeof window.showBinusModal === 'function') {
+                    window.showBinusModal({
+                        title: 'Unsaved Changes',
+                        message: 'Make sure you save your draft before logging out, or any unsaved changes will be lost.',
+                        showCancel: true,
+                        confirmText: 'Log Out',
+                        cancelText: 'Stay',
+                        onConfirm: function () {
+                            logoutForm.submit();
+                        }
+                    });
+                } else if (confirm('Make sure you save your draft before logging out. Log out anyway?')) {
+                    logoutForm.submit();
+                }
+            });
+        }
     })();
     </script>
 @endpush

@@ -33,9 +33,9 @@
         background: #e2e8f0;
     }
     .co-tab-btn.active {
-        background: #2b6cb0;
+        background: #0083c9;
         color: #fff;
-        border-color: #2b6cb0;
+        border-color: #0083c9;
     }
     .co-tab-badge {
         display: inline-block;
@@ -130,6 +130,11 @@
     $topics = $topics ?? [];
     $coSchedule = $coSchedule ?? [];
     $distinctPeriods = collect($history)->pluck('academic_period')->filter(fn ($p) => $p && $p !== '-')->unique()->values();
+    $formatPeriodLabel = static fn (?string $p): string => str_replace(
+        ['Semester Ganjil', 'Semester Genap'],
+        ['Odd Semester', 'Even Semester'],
+        (string) $p
+    );
 @endphp
 
 <div style="margin-bottom: 16px;">
@@ -246,7 +251,7 @@
         <p><em>No Schedule details could be extracted from this PDF.</em></p>
     @else
         @foreach($coSchedule as $group)
-            <h4 style="margin-bottom: 8px; color: #2d3748;">{{ $group['title'] }}</h4>
+            <h4 style="margin-bottom: 8px; color: #2d3748;">{{ str_ireplace('Reguler', 'Regular', $group['title']) }}</h4>
             <div style="overflow-x: auto; margin-bottom: 20px;">
                 <table class="co-table">
                     <thead>
@@ -314,7 +319,7 @@
             <select id="coHistoryPeriod" class="co-select">
                 <option value="">All Periods</option>
                 @foreach($distinctPeriods as $p)
-                    <option value="{{ strtolower($p) }}">{{ $p }}</option>
+                    <option value="{{ strtolower($p) }}">{{ $formatPeriodLabel($p) }}</option>
                 @endforeach
             </select>
 
@@ -347,7 +352,7 @@
                                 : ($item['exam_type'] === 'UAS' ? 'co-badge-uas' : 'co-badge-neutral');
                         @endphp
                         <tr data-exam-type="{{ $item['exam_type'] }}" data-period="{{ strtolower($item['academic_period']) }}">
-                            <td>{{ $item['academic_period'] }}</td>
+                            <td>{{ $formatPeriodLabel($item['academic_period']) }}</td>
                             <td align="center">
                                 <span class="co-badge {{ $badgeClass }}">{{ $item['exam_type'] }}</span>
                             </td>

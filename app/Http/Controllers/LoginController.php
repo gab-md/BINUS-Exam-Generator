@@ -10,11 +10,16 @@ use Illuminate\Support\Str;
 
 class LoginController extends Controller
 {
-    public const NON_PIC_MESSAGE = 'Mohon maaf, Bapak/Ibu bukan PIC pengisi soal ujian. Silakan hubungi SCC untuk penugasan PIC.';
+    public const NON_PIC_MESSAGE = 'Sorry, you are not assigned as a PIC for exam questions. Please contact SCC for PIC assignment.';
 
-    public function showLogin()
+    public function showLogin(Request $request)
     {
-        return view('auth.login');
+        $role = $request->query('as', 'lecturer');
+        if (!in_array($role, ['lecturer', 'scc', 'deputy'], true)) {
+            $role = 'lecturer';
+        }
+
+        return view('auth.login', compact('role'));
     }
 
     public function login(Request $request)
@@ -25,14 +30,28 @@ class LoginController extends Controller
         ]);
 
         if (!Auth::attempt($credentials)) {
-            return back()->withErrors(['email' => 'The email or password is incorrect.'])->onlyInput('email');
+            return back()->withErrors(['email' => 'The email or password is incorrect.'])->onlyInput('email', 'login_as');
         }
 
         $user = Auth::user();
+        $loginAs = $request->input('login_as', 'lecturer');
+
+        if ($loginAs === 'lecturer' && !$user->isLecturer()) {
+            Auth::logout();
+            return back()->withErrors(['email' => 'This login is for Lecturers only. Please use Login as SCC or Login as Deputy below.'])->onlyInput('email', 'login_as');
+        }
+        if ($loginAs === 'scc' && $user->role !== 'scc') {
+            Auth::logout();
+            return back()->withErrors(['email' => 'This login is for SCC only.'])->onlyInput('email', 'login_as');
+        }
+        if ($loginAs === 'deputy' && $user->role !== 'deputy') {
+            Auth::logout();
+            return back()->withErrors(['email' => 'This login is for Deputy only.'])->onlyInput('email', 'login_as');
+        }
 
         if ($user->isLecturer() && !$user->isPic()){
             Auth::logout();
-            return back()->withErrors(['email' => self::NON_PIC_MESSAGE])->onlyInput('email');
+            return back()->withErrors(['email' => self::NON_PIC_MESSAGE])->onlyInput('email', 'login_as');
         }
 
         $request->session()->regenerate();
@@ -51,9 +70,15 @@ class LoginController extends Controller
 
     public function logout(Request $request)
     {
+        $role = $request->user()?->role;
+
         Auth::logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();
+
+        if (in_array($role, ['scc', 'deputy'], true)) {
+            return redirect()->route('login', ['as' => $role]);
+        }
 
         return redirect()->route('login');
     }
@@ -80,7 +105,12 @@ class LoginController extends Controller
         $user->setRememberToken(Str::random(60));
         $user->save();
 
-        return redirect()->route('login')->with('status', 'Password updated. You can now log in with your new password.');
+        $as = $request->input('as', 'lecturer');
+        $loginParams = in_array($as, ['scc', 'deputy'], true) ? ['as' => $as] : [];
+
+        return redirect()->route('login', $loginParams)
+            ->with('status', 'Password updated. You can now log in with your new password.')
+            ->withInput(['email' => $validated['email']]);
     }
 
     public function showChangePassword()

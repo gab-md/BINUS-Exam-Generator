@@ -253,6 +253,9 @@ class ExamPaperPreview
     public static function prependLabel(string $html, string $label): string
     {
         $label = htmlspecialchars($label, ENT_QUOTES, 'UTF-8');
+        if (preg_match('/<(?:img|table)\b/i', $html)){
+            return '<p>' . $label . '</p>' . $html;
+        }
         if (preg_match('/^\s*<p[^>]*>/i', $html)){
             return preg_replace('/^\s*(<p[^>]*>)/i', '$1' . $label . ' ', $html, 1);
         }
@@ -261,7 +264,7 @@ class ExamPaperPreview
     }
 
     private const ALLOWED = ['p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'sub', 'sup', 'ol', 'ul', 'li', 'table', 'thead', 'tbody',
-        'tr', 'td', 'th', 'col', 'colgroup', 'img', 'h1', 'h2', 'h3', 'blockquote', 'pre', 'code', 'div', 'span'];
+        'tr', 'td', 'th', 'col', 'colgroup', 'img', 'h1', 'h2', 'h3', 'h4', 'blockquote', 'pre', 'code', 'div', 'span'];
 
     public static function cleanHtml(string $html, array $svgs = [], ?string $imageDir = null): string
     {
@@ -410,6 +413,22 @@ class ExamPaperPreview
         }
         if (in_array($tag, ['td', 'th'], true)){
             $style[] = 'border:1px solid #000000;padding:2px 4px;vertical-align:top';
+        }
+        $rawStyle = $el->getAttribute('style') ?: '';
+        if (preg_match('/font-family:\s*([a-zA-Z0-9\s,\'"-]+);?/i', $rawStyle, $fm)) {
+            $fontRaw = trim(str_replace(['"', "'"], '', $fm[1]));
+            $fontKey = strtolower($fontRaw);
+            $fontMap = [
+                'times new roman' => 'timesnewroman, freeserif',
+                'georgia' => 'freeserif',
+                'courier new' => 'dejavusansmono, monospace',
+                'verdana' => 'freesans, sans-serif',
+                'tahoma' => 'freesans, sans-serif',
+            ];
+            $style[] = 'font-family:' . ($fontMap[$fontKey] ?? $fontRaw);
+        }
+        if (preg_match('/font-size:\s*(\d+(?:\.\d+)?(?:pt|px|em));?/i', $rawStyle, $fs)) {
+            $style[] = 'font-size:' . trim($fs[1]);
         }
         if (in_array($tag, ['pre'], true) || str_contains($classes, ' ql-code-block ')){
             $style[] = 'font-family:dejavusansmono;font-size:8.5pt;white-space:pre-wrap';

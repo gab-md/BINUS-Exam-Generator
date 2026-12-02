@@ -201,6 +201,7 @@
     <div style="height:4mm"></div>
 
     @foreach($paper as $section)
+        @if(!$loop->first)<div style="height: 6mm;"></div>@endif
         <table class="q" style="margin-bottom:3mm">
             <tr><td class="no">{{ $section['roman'] }}.</td><td>{{ $section['title'] }} ({{ $section['percent'] }}%)</td></tr>
             @foreach($section['questions'] as $q)

@@ -1659,7 +1659,7 @@ class PageController extends Controller
             }
         }
 
-        return [null, $info];
+        return [$items[0] ?? null, $info];
     }
 
     private function campusesFor(?array $item): array
@@ -1721,10 +1721,10 @@ class PageController extends Controller
         $sections = $this->stripEmpty($this->readSections($request));
         $svgs = json_decode($validated['formula_svgs'] ?? '', true);
 
-        return $this->renderExamPdf($assignment, $sections, is_array($svgs) ? $svgs : []);
+        return $this->renderExamPdf($assignment, $sections, is_array($svgs) ? $svgs : [], $request->boolean('download'));
     }
 
-    public function previewSavedQuestion(ExamQuestion $question)
+    public function previewSavedQuestion(Request $request, ExamQuestion $question)
     {
         abort_if($question->status === 'draft', 404);
 
@@ -1738,10 +1738,10 @@ class PageController extends Controller
             ->where('class_type', $question->class_type)
             ->firstOrFail();
 
-        return $this->renderExamPdf($assignment, $question->sections());
+        return $this->renderExamPdf($assignment, $question->sections(), [], $request->boolean('download'));
     }
 
-    private function renderExamPdf(CoursePicAssignment $assignment, array $sections, array $svgs = [])
+    private function renderExamPdf(CoursePicAssignment $assignment, array $sections, array $svgs = [], bool $download = false)
     {
         [$item, $info] = $this->ddpsContextFor($assignment);
         $header = ExamPaperPreview::header($item, $info, $this->campusesFor($item));
@@ -1749,12 +1749,17 @@ class PageController extends Controller
         $paper = ExamPaperPreview::buildPaper($sections, $svgs, Storage::disk('public')->path('question-images'));
         $los = $this->loDescriptionsFor($assignment->course_id, ExamPaperPreview::usedLos($sections));
 
+        $user = auth()->user();
+        $verifier = ($user && $user->role === 'scc')
+            ? ['name' => $user->name, 'date' => now()->format('d F Y')]
+            : null;
+
         $html = view('questions.preview', [
             'h' => $header,
             'paper' => $paper,
             'los' => $los,
             'courseName' => $assignment->course->name ?? '',
-            'verifier' => null,
+            'verifier' => $verifier,
         ])->render();
 
         $tempDir = storage_path('app/mpdf');
@@ -1792,7 +1797,7 @@ class PageController extends Controller
 
         return response($pdf, 200, [
             'Content-Type' => 'application/pdf',
-            'Content-Disposition' => 'inline; filename="exam-preview.pdf"',
+            'Content-Disposition' => ($download ? 'attachment' : 'inline') . '; filename="exam-preview.pdf"',
         ]);
     }
 
@@ -1837,7 +1842,12 @@ class PageController extends Controller
         $paper = ExamPaperPreview::buildPaper($sections, [], Storage::disk('public')->path('question-images'));
         $los = $this->loDescriptionsFor($assignment->course_id, ExamPaperPreview::usedLos($sections));
 
-        $docx = \App\Support\ExamPaperDocx::build($header, $paper, $los, $assignment->course->name ?? '', null);
+        $user = auth()->user();
+        $verifier = ($user && $user->role === 'scc')
+            ? ['name' => $user->name, 'date' => now()->format('d F Y')]
+            : null;
+
+        $docx = \App\Support\ExamPaperDocx::build($header, $paper, $los, $assignment->course->name ?? '', $verifier);
 
         return response($docx, 200, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -2019,11 +2029,17 @@ class PageController extends Controller
                 ->whereIn('status', ['generated', 'revision_requested'])
                 ->latest()
                 ->get();
+            $finalizedQuestions = ExamQuestion::with(['course', 'lecturer', 'copyCenterJob'])
+                ->where('academic_period', $period)
+                ->where('status', 'finalized')
+                ->latest('finalized_at')
+                ->latest()
+                ->get();
             $hasDdps = ExamDocument::where('type', 'DDPS')
                 ->where('academic_period', $period)
                 ->exists();
 
-            return view('exams.recheck-scc', compact('submittedQuestions', 'recheckQuestions', 'hasDdps'));
+            return view('exams.recheck-scc', compact('submittedQuestions', 'recheckQuestions', 'finalizedQuestions', 'hasDdps'));
         }
 
         $questions = ExamQuestion::with(['course', 'lecturer', 'copyCenterJob'])
@@ -2033,6 +2049,30 @@ class PageController extends Controller
             ->get();
 
         return view('exams.recheck-deputy', compact('questions'));
+    }
+
+    public function sendBackToLecturer(Request $request, ExamQuestion $question)
+    {
+        abort_unless($question->status === 'submitted', 422, 'Only submitted exams can be sent back to the lecturer.');
+
+        $validated = $request->validate([
+            'notes' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        $note = trim((string) ($validated['notes'] ?? ''));
+        $question->update([
+            'status' => 'draft',
+            'deputy_notes' => $note !== '' ? $note : null,
+        ]);
+
+        if ($question->lecturer_id) {
+            LecturerNotification::create([
+                'user_id' => $question->lecturer_id,
+                'message' => 'SCC sent back "' . ($question->title ?: $question->courseLabel()) . '" for revision' . ($note !== '' ? ': ' . $note : '.'),
+            ]);
+        }
+
+        return redirect()->route('exam-recheck')->with('success', 'Exam sent back to the lecturer.');
     }
 
     public function approveQuestion(ExamQuestion $question)

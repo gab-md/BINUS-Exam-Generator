@@ -42,9 +42,9 @@ class AppServiceProvider extends ServiceProvider
             $notifications = collect();
             $multiPics = collect();
 
-            // Hitung periode tahun pelajaran berdasarkan server date time:
-            // Bulan 3 - 8 : Genap (Tahun Ajaran: [Year-1]/[Year])
-            // Bulan 9 - 2 : Ganjil (Jika bulan 9-12: [Year]/[Year+1], jika bulan 1-2: [Year-1]/[Year])
+            // Calculate academic period based on server date/time:
+            // Months 3 - 8 : Even (Academic Year: [Year-1]/[Year])
+            // Months 9 - 2 : Odd (Months 9-12: [Year]/[Year+1], Months 1-2: [Year-1]/[Year])
             $serverNow = now();
             $month = (int) $serverNow->format('n');
             $year = (int) $serverNow->format('Y');
@@ -60,7 +60,7 @@ class AppServiceProvider extends ServiceProvider
             }
             $currentPeriodValue = "Semester {$curSem} {$curAy}";
 
-            // Generate opsi periode (2 tahun ke belakang s/d 2 tahun ke depan)
+            // Generate academic period options (2 years back to 2 years ahead)
             $academicPeriods = [];
             for ($offset = -2; $offset <= 2; $offset++) {
                 $y = $curBaseYear + $offset;
@@ -69,7 +69,7 @@ class AppServiceProvider extends ServiceProvider
                 $academicPeriods[] = "Semester Genap {$ay}";
             }
 
-            // Simpan pilihan periode jika dikirim via query string / session
+            // Save selected academic period from query string or session
             $selectedPeriod = request('academic_period', session('academic_period', $currentPeriodValue));
             session(['academic_period' => $selectedPeriod]);
 

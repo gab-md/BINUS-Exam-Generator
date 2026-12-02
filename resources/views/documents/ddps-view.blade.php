@@ -88,9 +88,9 @@
         background: #edf2f7;
     }
     .dt-page-btn.active {
-        background: #2b6cb0;
+        background: #0083c9;
         color: #fff;
-        border-color: #2b6cb0;
+        border-color: #0083c9;
         font-weight: bold;
     }
     .dt-page-btn:disabled {

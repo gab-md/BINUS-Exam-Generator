@@ -569,7 +569,7 @@ class ExamPaperDocx
                     self::html($x, $sq['html'], $px($textW - 2));
                 }
             }
-            $section->addTextBreak(1, ['size' => 6]);
+            $section->addTextBreak(2, ['size' => 10]);
         }
     }
 }

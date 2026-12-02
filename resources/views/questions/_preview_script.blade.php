@@ -92,32 +92,57 @@
                 } catch (err){  }
             }
 
+            function submitFormTo(actionUrl, targetName, extraKey, extraVal) {
+                const f = document.createElement('form');
+                f.method = 'POST';
+                f.action = actionUrl;
+                if (targetName) f.target = targetName;
+                f.style.display = 'none';
+                for (const pair of data.entries()){
+                    if (typeof pair[1] !== 'string') continue;
+                    const input = document.createElement('input');
+                    input.type = 'hidden';
+                    input.name = pair[0];
+                    input.value = pair[1];
+                    f.appendChild(input);
+                }
+                if (extraKey) {
+                    const extra = document.createElement('input');
+                    extra.type = 'hidden';
+                    extra.name = extraKey;
+                    extra.value = extraVal;
+                    f.appendChild(extra);
+                }
+                document.body.appendChild(f);
+                f.submit();
+                f.remove();
+            }
+
+            function ensureIframe(name) {
+                let frame = document.querySelector('iframe[name="' + name + '"]');
+                if (!frame) {
+                    frame = document.createElement('iframe');
+                    frame.name = name;
+                    frame.style.display = 'none';
+                    document.body.appendChild(frame);
+                }
+                return name;
+            }
+
             const data = new FormData(form);
             if (asDocx){
                 const pngs = {};
                 for (const latex of Object.keys(svgs)){
                     try { pngs[latex] = await svgToPng(svgs[latex].svg); } catch (err) {  }
                 }
-                data.set('formula_pngs', JSON.stringify(pngs));
+                const pdfSep = PREVIEW_URL.indexOf('?') === -1 ? '?download=1' : '&download=1';
+                submitFormTo(PREVIEW_URL + pdfSep, ensureIframe('exam-dl-pdf'), 'formula_svgs', JSON.stringify(svgs));
+                setTimeout(function () {
+                    submitFormTo(DOCX_URL, ensureIframe('exam-dl-docx'), 'formula_pngs', JSON.stringify(pngs));
+                }, 350);
             } else{
-                data.set('formula_svgs', JSON.stringify(svgs));
+                submitFormTo(PREVIEW_URL, 'exam-preview', 'formula_svgs', JSON.stringify(svgs));
             }
-            const f = document.createElement('form');
-            f.method = 'POST';
-            f.action = asDocx ? DOCX_URL : PREVIEW_URL;
-            if (!asDocx) f.target = 'exam-preview';
-            f.style.display = 'none';
-            for (const pair of data.entries()){
-                if (typeof pair[1] !== 'string') continue;
-                const input = document.createElement('input');
-                input.type = 'hidden';
-                input.name = pair[0];
-                input.value = pair[1];
-                f.appendChild(input);
-            }
-            document.body.appendChild(f);
-            f.submit();
-            f.remove();
         } finally{
             btn.disabled = false;
         }
