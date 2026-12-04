@@ -81,7 +81,7 @@
                 <div style="margin-bottom: 10px; padding: 8px; background: #fff; border: 1px solid #e2e8f0; border-radius: 4px;">
                     <p style="margin: 5px 0;">
                         <label for="s{{ $i }}_q{{ $j }}_points"><strong>Points:</strong></label>
-                        <input type="number" class="js-question-points" id="s{{ $i }}_q{{ $j }}_points" name="sections[{{ $i }}][questions][{{ $j }}][points]" value="{{ $q['points'] ?? 0 }}" min="0" max="100" step="any" style="width: 80px;">
+                        <input type="number" class="js-question-points" id="s{{ $i }}_q{{ $j }}_points" name="sections[{{ $i }}][questions][{{ $j }}][points]" value="{{ $q['points'] ?? 0 }}" min="0.01" max="100" step="any" required style="width: 80px;">
                         @if($hasSubqs)
                             <small style="color: #666; margin-left: 8px;">(Subquestions below must each be &gt; 0 and total exactly this Question's points)</small>
                         @endif
@@ -128,7 +128,7 @@
 
                             <p style="margin: 5px 0;">
                                 <label for="s{{ $i }}_q{{ $j }}_sq{{ $k }}_points"><strong>Points: <span style="color: red;">*</span></strong></label>
-                                <input type="number" class="js-subquestion-points" id="s{{ $i }}_q{{ $j }}_sq{{ $k }}_points" name="sections[{{ $i }}][questions][{{ $j }}][subquestions][{{ $k }}][points]" value="{{ $sq['points'] ?? 0 }}" min="0" max="100" step="any" style="width: 75px;">
+                                <input type="number" class="js-subquestion-points" id="s{{ $i }}_q{{ $j }}_sq{{ $k }}_points" name="sections[{{ $i }}][questions][{{ $j }}][subquestions][{{ $k }}][points]" value="{{ $sq['points'] ?? 0 }}" min="0.01" max="100" step="any" required style="width: 75px;">
                             </p>
 
                             <p style="margin: 5px 0;">

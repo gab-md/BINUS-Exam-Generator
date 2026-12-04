@@ -22,18 +22,7 @@
                 <td>{{ $question->courseLabel() }}</td>
                 <td>{{ $question->lecturer?->name }}</td>
                 <td>
-                    <a href="{{ route('questions.preview.saved', $question) }}" target="_blank">Preview</a>
-                    @if($hasDdps)
-                        <form method="POST" action="{{ route('questions.generate', $question) }}" style="display:inline; margin-left: 8px;" onsubmit="return confirm('Generate this exam?')">
-                            @csrf
-                            <button type="submit">Generate</button>
-                        </form>
-                    @endif
-                    <form method="POST" action="{{ route('questions.send-back', $question) }}" style="display:inline-flex; align-items:center; gap:4px; margin-left: 8px;" onsubmit="return confirm('Send this exam back to the lecturer for revision?')">
-                        @csrf
-                        <input type="text" name="notes" placeholder="Reason (optional)" style="width: 150px; padding: 4px 8px; font-size: 0.88em;">
-                        <button type="submit" class="bm-btn-neutral">Send Back</button>
-                    </form>
+                    <a href="{{ route('questions.show', $question) }}">View</a>
                 </td>
             </tr>
         @empty
@@ -57,13 +46,9 @@
                 <td>{{ $question->courseLabel() }}</td>
                 <td>{{ $question->lecturer?->name }}</td>
                 <td>{{ $question->statusLabel() }}</td>
-                <td>{{ $question->status === 'revision_requested' ? $question->deputy_notes : '-' }}</td>
+                <td>{{ $question->status === 'revision_requested' ? ($question->deputy_notes ?: '-') : '-' }}</td>
                 <td>
-                    <a href="{{ route('questions.preview.saved', $question) }}" target="_blank">Preview</a>
-                    <form method="POST" action="{{ route('questions.approve', $question) }}" style="display:inline; margin-left: 8px;" onsubmit="return confirm('Approve this exam and send to Deputy?')">
-                        @csrf
-                        <button type="submit">Approve</button>
-                    </form>
+                    <a href="{{ route('questions.show', $question) }}">View</a>
                     <button type="button"
                         class="js-download-both"
                         data-pdf-url="{{ route('questions.preview.saved', [$question, 'download' => 1]) }}"

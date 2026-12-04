@@ -267,10 +267,11 @@
             background: #f0f7ff;
         }
 
-        /* Notice & Status Banners (Image 2 Style) */
+        /* Notice & Status Banners */
         .bm-notice-banner {
             background: #f5b400;
-            color: #ffffff;
+            color: #744210;
+            border: 1px solid #d99b00;
             border-radius: 6px;
             padding: 12px 16px;
             margin-bottom: 16px;

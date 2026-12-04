@@ -1733,6 +1733,31 @@ class PageController extends Controller
             abort(403, 'Unauthorized to view preview for this exam.');
         }
 
+        if ($question->custom_file_path && Storage::exists($question->custom_file_path)) {
+            $fullPath = Storage::path($question->custom_file_path);
+            $ext = strtolower(pathinfo($fullPath, PATHINFO_EXTENSION));
+            if ($ext === 'pdf') {
+                return response()->file($fullPath, [
+                    'Content-Type' => 'application/pdf',
+                    'Content-Disposition' => ($request->boolean('download') ? 'attachment' : 'inline') . '; filename="exam-preview.pdf"',
+                    'Cache-Control' => 'no-store, no-cache, must-revalidate',
+                ]);
+            }
+            if (in_array($ext, ['docx', 'doc'], true)) {
+                $pdfPath = preg_replace('/\.docx?$/i', '.pdf', $fullPath);
+                if (!is_file($pdfPath)) {
+                    $this->convertDocxToPdf($fullPath, $pdfPath);
+                }
+                if (is_file($pdfPath)) {
+                    return response()->file($pdfPath, [
+                        'Content-Type' => 'application/pdf',
+                        'Content-Disposition' => ($request->boolean('download') ? 'attachment' : 'inline') . '; filename="exam-preview.pdf"',
+                        'Cache-Control' => 'no-store, no-cache, must-revalidate',
+                    ]);
+                }
+            }
+        }
+
         $assignment = CoursePicAssignment::with('course')
             ->where('course_id', $question->course_id)
             ->where('class_type', $question->class_type)
@@ -1798,6 +1823,7 @@ class PageController extends Controller
         return response($pdf, 200, [
             'Content-Type' => 'application/pdf',
             'Content-Disposition' => ($download ? 'attachment' : 'inline') . '; filename="exam-preview.pdf"',
+            'Cache-Control' => 'no-store, no-cache, must-revalidate',
         ]);
     }
 
@@ -1823,6 +1849,13 @@ class PageController extends Controller
         $user = auth()->user();
         if ($user->isLecturer() && $question->lecturer_id !== $user->id){
             abort(403, 'Unauthorized to view preview for this exam.');
+        }
+
+        if ($question->custom_file_path && Storage::exists($question->custom_file_path)) {
+            $ext = strtolower(pathinfo($question->custom_file_path, PATHINFO_EXTENSION));
+            if ($ext === 'docx') {
+                return response()->download(Storage::path($question->custom_file_path), 'exam-preview.docx');
+            }
         }
 
         $assignment = CoursePicAssignment::with('course')
@@ -2053,7 +2086,7 @@ class PageController extends Controller
 
     public function sendBackToLecturer(Request $request, ExamQuestion $question)
     {
-        abort_unless($question->status === 'submitted', 422, 'Only submitted exams can be sent back to the lecturer.');
+        abort_unless(in_array($question->status, ['submitted', 'generated', 'revision_requested'], true), 422, 'Only submitted or generated exams can be sent back to the lecturer.');
 
         $validated = $request->validate([
             'notes' => ['nullable', 'string', 'max:2000'],
@@ -2066,13 +2099,71 @@ class PageController extends Controller
         ]);
 
         if ($question->lecturer_id) {
+            $sccName = auth()->user()?->name ?: 'SCC';
             LecturerNotification::create([
                 'user_id' => $question->lecturer_id,
-                'message' => 'SCC sent back "' . ($question->title ?: $question->courseLabel()) . '" for revision' . ($note !== '' ? ': ' . $note : '.'),
+                'message' => $sccName . ' sent back "' . ($question->title ?: $question->courseLabel()) . '" for revision' . ($note !== '' ? ': ' . $note : '.'),
             ]);
         }
 
         return redirect()->route('exam-recheck')->with('success', 'Exam sent back to the lecturer.');
+    }
+
+    public function reuploadExam(Request $request, ExamQuestion $question)
+    {
+        abort_unless(in_array($question->status, ['generated', 'revision_requested'], true), 422, 'Only generated or revision-requested exams can be reuploaded.');
+
+        $request->validate([
+            'file' => ['required', 'file', 'mimes:doc,docx', 'max:10240'],
+        ]);
+
+        if ($question->custom_file_path && Storage::exists($question->custom_file_path)) {
+            $oldPdf = preg_replace('/\.docx?$/i', '.pdf', $question->custom_file_path);
+            Storage::delete($question->custom_file_path);
+            if ($oldPdf && $oldPdf !== $question->custom_file_path && Storage::exists($oldPdf)) {
+                Storage::delete($oldPdf);
+            }
+        }
+
+        $path = $request->file('file')->store('custom-exams');
+        $fullDocx = Storage::path($path);
+        $fullPdf = preg_replace('/\.docx?$/i', '.pdf', $fullDocx);
+        $this->convertDocxToPdf($fullDocx, $fullPdf);
+
+        $question->update(['custom_file_path' => $path]);
+
+        return redirect()->route('questions.show', $question)->with('success', 'Edited exam file uploaded.');
+    }
+
+    private function convertDocxToPdf(string $docxPath, string $pdfPath): bool
+    {
+        if (!is_file($docxPath)) {
+            return false;
+        }
+
+        $in = str_replace("'", "''", str_replace('/', '\\', $docxPath));
+        $out = str_replace("'", "''", str_replace('/', '\\', $pdfPath));
+        $ps = "\$word = \$null; \$doc = \$null; try { "
+            . "\$word = New-Object -ComObject Word.Application; "
+            . "\$word.Visible = \$false; \$word.DisplayAlerts = 0; "
+            . "\$doc = \$word.Documents.Open('{$in}', \$false, \$true); "
+            . "\$doc.ExportAsFixedFormat('{$out}', 17); "
+            . "} finally { "
+            . "if (\$doc) { try { \$doc.Close(\$false) } catch {} } "
+            . "if (\$word) { try { \$word.Quit() } catch {} } "
+            . "}";
+
+        try {
+            $process = new \Symfony\Component\Process\Process([
+                'powershell', '-NoProfile', '-NonInteractive', '-Command', $ps,
+            ]);
+            $process->setTimeout(30);
+            $process->run();
+        } catch (\Throwable $e) {
+            return false;
+        }
+
+        return is_file($pdfPath);
     }
 
     public function approveQuestion(ExamQuestion $question)
@@ -2087,11 +2178,9 @@ class PageController extends Controller
     public function requestRevision(Request $request, ExamQuestion $question)
     {
         abort_unless(in_array($question->status, ['approved', 'finalized'], true), 422, 'Only approved or finalized exams can be sent back to SCC.');
-        $validated = $request->validate(['deputy_notes' => ['required', 'string', 'max:5000']], [
-            'deputy_notes.required' => 'Please write what SCC needs to revise.',
-        ]);
+        $validated = $request->validate(['deputy_notes' => ['nullable', 'string', 'max:5000']]);
 
-        $question->update(['status' => 'revision_requested', 'deputy_notes' => $validated['deputy_notes']]);
+        $question->update(['status' => 'revision_requested', 'deputy_notes' => trim((string) ($validated['deputy_notes'] ?? '')) ?: null]);
 
         // If it was already in copy center, update copy center job status or keep it noted
         if ($question->copyCenterJob) {

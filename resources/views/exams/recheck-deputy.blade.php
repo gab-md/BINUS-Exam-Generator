@@ -40,7 +40,7 @@
                         </form>
                         <form method="POST" action="{{ route('questions.request-revision', $question) }}" style="display:inline-flex; align-items:center; gap:4px; margin-left: 8px;" onsubmit="return confirm('Send this exam back to SCC for revision?')">
                             @csrf
-                            <input type="text" name="deputy_notes" placeholder="Revision notes..." required style="width: 150px; padding: 4px 8px; font-size: 0.88em;">
+                            <input type="text" name="deputy_notes" placeholder="Revision notes (optional)" style="width: 150px; padding: 4px 8px; font-size: 0.88em;">
                             <button type="submit" class="bm-btn-neutral">Send Back to SCC</button>
                         </form>
                     @endif

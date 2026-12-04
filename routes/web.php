@@ -75,6 +75,7 @@ Route::middleware(['auth', 'password.changed', 'pic'])->group(function () {
         Route::get('/exam-generate', [PageController::class, 'examGenerate'])->name('exam-generate');
         Route::post('/questions/{question}/generate', [PageController::class, 'generateQuestion'])->whereNumber('question')->name('questions.generate');
         Route::post('/questions/{question}/send-back', [PageController::class, 'sendBackToLecturer'])->whereNumber('question')->name('questions.send-back');
+        Route::post('/questions/{question}/reupload', [PageController::class, 'reuploadExam'])->whereNumber('question')->name('questions.reupload');
         Route::post('/questions/{question}/approve', [PageController::class, 'approveQuestion'])->whereNumber('question')->name('questions.approve');
         Route::get('/pic-assignments', [PageController::class, 'picAssignments'])->name('pic-assignments.index');
         Route::post('/pic-assignments/sync', [PageController::class, 'syncDdpsVariants'])->name('pic-assignments.sync');

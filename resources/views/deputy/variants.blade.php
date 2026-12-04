@@ -9,15 +9,18 @@
 </p>
 
 @if($multiPics->isNotEmpty())
-    <div style="background: #fff3cd; color: #856404; padding: 10px 14px; border: 1px solid #ffeeba; border-radius: 4px; margin-bottom: 15px;">
-        <strong>Notice:</strong>
-        <ul style="margin: 6px 0 0 20px; padding: 0;">
-            @foreach($multiPics as $items)
-                <li>
-                    <strong>{{ $items->first()->lecturer?->name }}</strong> is assigned to {{ $items->pluck('course_id')->unique()->count() }} courses ({{ $items->pluck('course.name')->unique()->implode(', ') }}).
-                </li>
-            @endforeach
-        </ul>
+    <div id="deputy-multi-pic-notice" class="bm-notice-banner" role="status">
+        <div>
+            <strong>Notice:</strong>
+            <ul>
+                @foreach($multiPics as $items)
+                    <li>
+                        <strong>{{ $items->first()->lecturer?->name }}</strong> is assigned to {{ $items->pluck('course_id')->unique()->count() }} courses ({{ $items->pluck('course.name')->unique()->implode(', ') }}).
+                    </li>
+                @endforeach
+            </ul>
+        </div>
+        <button type="button" class="bm-notice-close" onclick="document.getElementById('deputy-multi-pic-notice').style.display='none'" title="Dismiss">&times;</button>
     </div>
 @endif
 
