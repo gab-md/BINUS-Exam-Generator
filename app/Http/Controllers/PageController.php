@@ -1796,6 +1796,7 @@ class PageController extends Controller
         $assignment = CoursePicAssignment::with('course')
             ->where('course_id', $question->course_id)
             ->where('class_type', $question->class_type)
+            ->when($question->academic_period, fn ($q) => $q->where('academic_period', $question->academic_period))
             ->firstOrFail();
 
         return $this->renderExamPdf($assignment, $question->sections(), [], $request->boolean('download'));
@@ -1905,6 +1906,7 @@ class PageController extends Controller
         $assignment = CoursePicAssignment::with('course')
             ->where('course_id', $question->course_id)
             ->where('class_type', $question->class_type)
+            ->when($question->academic_period, fn ($q) => $q->where('academic_period', $question->academic_period))
             ->firstOrFail();
 
         return $this->renderExamDocx($assignment, $question->sections());
