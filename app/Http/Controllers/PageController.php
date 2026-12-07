@@ -2235,8 +2235,16 @@ class PageController extends Controller
         $sccName = auth()->user()?->name ?: 'SCC';
         $this->notifyAllUsers($sccName . ' reuploaded an edited exam file for "' . ($question->title ?: $question->courseLabel()) . '".', auth()->id());
 
-        return redirect()->route('questions.show', $question)->with('success', 'Edited exam file uploaded.');
+        $message = 'Edited exam file uploaded.';
+        if ($this->pdfFromFallback) {
+            $message .= ' Word could not render the PDF preview, so a simplified preview was generated. Its formatting may differ from the Word file.';
+        }
+
+        return redirect()->route('questions.show', $question)->with('success', $message);
     }
+
+    /** True when the last PDF was made by the PHPWord fallback instead of Word. */
+    private bool $pdfFromFallback = false;
 
     private function convertDocxToPdf(string $docxPath, string $pdfPath): bool
     {
@@ -2244,7 +2252,7 @@ class PageController extends Controller
             return false;
         }
 
-        @set_time_limit(90);
+        @set_time_limit(120);
         $in = str_replace('/', '\\', $docxPath);
         $out = str_replace('/', '\\', $pdfPath);
         @unlink($pdfPath);
@@ -2283,34 +2291,89 @@ class PageController extends Controller
             return false;
         }
 
-        try {
-            $process = new \Symfony\Component\Process\Process([
-                'cscript.exe', '//NoLogo', $vbs, $in, $out,
-            ]);
-            $process->setTimeout(20);
-            $process->run();
-        } catch (\Throwable $e) {
-            @unlink($vbs);
-            logger()->error('DOCX to PDF conversion process failed.', ['exception' => $e]);
+        $timedOut = false;
+        $process = null;
+        for ($attempt = 1; $attempt <= 2; $attempt++) {
+            @unlink($pdfPath);
+            $timedOut = false;
+            $wordBefore = $this->wordPids();
+            try {
+                $process = new \Symfony\Component\Process\Process([
+                    'cscript.exe', '//NoLogo', $vbs, $in, $out,
+                ]);
+                $process->setTimeout(45);
+                $process->run();
+            } catch (\Symfony\Component\Process\Exception\ProcessTimedOutException $e) {
+                $timedOut = true;
+                $this->killNewWordProcesses($wordBefore);
+                logger()->warning('DOCX to PDF conversion timed out.', ['attempt' => $attempt]);
+                $process = null;
+                continue;
+            } catch (\Throwable $e) {
+                @unlink($vbs);
+                logger()->error('DOCX to PDF conversion process failed.', ['exception' => $e]);
 
-            return false;
-        }
-        @unlink($vbs);
+                return false;
+            }
 
-        $pdfSignature = is_file($pdfPath) ? file_get_contents($pdfPath, false, null, 0, 5) : false;
-        if (!$process->isSuccessful() || $pdfSignature !== '%PDF-') {
+            $pdfSignature = is_file($pdfPath) ? file_get_contents($pdfPath, false, null, 0, 5) : false;
+            if ($process->isSuccessful() && $pdfSignature === '%PDF-') {
+                @unlink($vbs);
+
+                return true;
+            }
+
+            // Only closes Word instances started by this attempt, never the user's own open Word windows.
+            $this->killNewWordProcesses($wordBefore);
+            $errorOutput = trim($process->getErrorOutput());
             logger()->warning('DOCX to PDF conversion did not produce a PDF.', [
+                'attempt' => $attempt,
                 'exit_code' => $process->getExitCode(),
-                'error_output' => trim($process->getErrorOutput()),
+                'error_output' => $errorOutput,
+                'hint' => str_contains($errorOutput, '-2147023170')
+                    ? 'RPC failed (0x800706BE): Word crashed/hung, or Word and PHP run at different privilege levels.'
+                    : null,
                 'output_exists' => is_file($pdfPath),
                 'output_size' => is_file($pdfPath) ? filesize($pdfPath) : 0,
             ]);
+            if ($attempt < 2) {
+                usleep(1500000);
+            }
+        }
+        @unlink($vbs);
 
-            return strtolower(pathinfo($docxPath, PATHINFO_EXTENSION)) === 'docx'
-                && $this->convertDocxWithPhpWord($docxPath, $pdfPath);
+        // A timeout on the last attempt rejects the upload (as before); other failures use the fallback.
+        if ($timedOut) {
+            return false;
         }
 
-        return true;
+        return strtolower(pathinfo($docxPath, PATHINFO_EXTENSION)) === 'docx'
+            && $this->convertDocxWithPhpWord($docxPath, $pdfPath);
+    }
+
+    /** PIDs of the WINWORD.EXE processes running right now. */
+    private function wordPids(): array
+    {
+        try {
+            $list = new \Symfony\Component\Process\Process(['tasklist', '/FI', 'IMAGENAME eq WINWORD.EXE', '/FO', 'CSV', '/NH']);
+            $list->setTimeout(10);
+            $list->run();
+        } catch (\Throwable) {
+            return [];
+        }
+        preg_match_all('/"WINWORD\.EXE","(\d+)"/i', $list->getOutput(), $m);
+
+        return array_map('intval', $m[1]);
+    }
+
+    private function killNewWordProcesses(array $before): void
+    {
+        foreach (array_diff($this->wordPids(), $before) as $pid) {
+            try {
+                (new \Symfony\Component\Process\Process(['taskkill', '/F', '/PID', (string) $pid]))->setTimeout(10)->run();
+            } catch (\Throwable) {
+            }
+        }
     }
 
     private function convertDocxWithPhpWord(string $docxPath, string $pdfPath): bool
@@ -2367,6 +2430,7 @@ class PageController extends Controller
                 throw new \RuntimeException('The PHPWord fallback did not produce a complete PDF.');
             }
 
+            $this->pdfFromFallback = true;
             logger()->info('DOCX converted to PDF with PHPWord after Word automation failed.');
 
             return true;
