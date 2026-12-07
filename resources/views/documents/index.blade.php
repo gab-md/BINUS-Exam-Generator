@@ -10,6 +10,10 @@
 </style>
 <h2>Documents</h2>
 
+@if(in_array(auth()->user()->role, ['scc', 'deputy'], true))
+    <p><a href="{{ route('curriculum.index') }}">Curriculum files (course list)</a></p>
+@endif
+
 {{-- Upload form lives on this same page --}}
 @if(count($uploadTypes))
     <h3>Upload Document</h3>

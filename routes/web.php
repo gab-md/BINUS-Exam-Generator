@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\CurriculumController;
 use App\Http\Controllers\ExamImportController;
 use App\Http\Controllers\LoginController;
 use App\Http\Controllers\PageController;
@@ -35,6 +36,15 @@ Route::middleware(['auth', 'password.changed', 'pic'])->group(function () {
 
     // Lecturer notifications (shown inside the web page)
     Route::post('/notifications/{notification}/dismiss', [PageController::class, 'dismissNotification'])->name('notifications.dismiss');
+
+    // Curriculum upload (Deputy and SCC. SCC is locked per catalog year inside the controller)
+    Route::middleware('role:scc,deputy')->group(function (){
+        Route::get('/curriculum', [CurriculumController::class, 'index'])->name('curriculum.index');
+        Route::post('/curriculum/preview', [CurriculumController::class, 'preview'])->name('curriculum.preview');
+        Route::post('/curriculum/confirm', [CurriculumController::class, 'confirm'])->name('curriculum.confirm');
+        Route::post('/curriculum/cancel', [CurriculumController::class, 'cancel'])->name('curriculum.cancel');
+        Route::get('/curriculum/{year}', [CurriculumController::class, 'show'])->whereNumber('year')->name('curriculum.show');
+    });
 
     // Lecturer: fill in exam questions
     Route::middleware('role:lecturer,lecturer_pic')->group(function () {
