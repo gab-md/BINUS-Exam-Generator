@@ -73,7 +73,7 @@ class AppServiceProvider extends ServiceProvider
             $selectedPeriod = request('academic_period', session('academic_period', $currentPeriodValue));
             session(['academic_period' => $selectedPeriod]);
 
-            if ($ready && $user->role === 'lecturer') {
+            if ($ready) {
                 $notifications = LecturerNotification::where('user_id', $user->id)
                     ->whereNull('read_at')->latest()->get();
             }

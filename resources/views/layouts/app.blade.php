@@ -269,9 +269,9 @@
 
         /* Notice & Status Banners */
         .bm-notice-banner {
-            background: #f5b400;
+            background: #ffe8cc;
             color: #744210;
-            border: 1px solid #d99b00;
+            border: 1px solid #f6ad55;
             border-radius: 6px;
             padding: 12px 16px;
             margin-bottom: 16px;

@@ -7,7 +7,10 @@
 <p>{{ $question->courseLabel() }} - Status: {{ $question->statusLabel() }}</p>
 
 @if($question->status === 'revision_requested' && $question->deputy_notes)
-    <p role="alert"><strong>Deputy notes:</strong> {{ $question->deputy_notes }}</p>
+    <div class="bm-notice-banner" role="alert">
+        <div><strong>Deputy notes:</strong> {{ $question->deputy_notes }}</div>
+        <button type="button" class="bm-notice-close" onclick="this.closest('.bm-notice-banner').style.display='none'" title="Dismiss">&times;</button>
+    </div>
 @endif
 
 <p>Reference:

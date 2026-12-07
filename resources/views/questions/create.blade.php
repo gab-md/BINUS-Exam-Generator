@@ -3,7 +3,15 @@
 @section('title', 'Fill in Exam Questions')
 
 @section('content')
-<h2>Fill in Exam Questions</h2>
+<h2>{{ $draft && ($draft->status === 'revision_requested' || $draft->deputy_notes) ? 'Revise Exam Questions' : 'Fill in Exam Questions' }}</h2>
+
+@if($draft && ($draft->status === 'revision_requested' || $draft->deputy_notes))
+    <div role="alert" style="background: #fff5f5; border: 1px solid #feb2b2; border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; color: #742a2a;">
+        <strong>Revision requested</strong>
+        <p style="margin: 6px 0 0;">{{ $draft->deputy_notes ?: 'Please revise the exam and resubmit it to SCC.' }}</p>
+        <p style="margin: 6px 0 0;">Edit the questions below, then submit them back to SCC.</p>
+    </div>
+@endif
 
 <p>Reference:
     @if(!empty($coDocument))

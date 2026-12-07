@@ -5,10 +5,31 @@
 @section('content')
 <h2>Exam Generate & Recheck</h2>
 
+@php($revisionItems = $recheckQuestions->where('status', 'revision_requested'))
+@if($revisionItems->isNotEmpty())
+    <div class="bm-notice-banner" role="alert">
+        <div>
+            <strong>Notice:</strong> Deputy requested revision for {{ $revisionItems->count() }} {{ $revisionItems->count() === 1 ? 'exam' : 'exams' }}:
+            <ul>
+                @foreach($revisionItems as $rev)
+                    <li>
+                        <strong>{{ $rev->title ?: $rev->courseLabel() }}</strong>
+                        @if($rev->deputy_notes) &mdash; {{ $rev->deputy_notes }} @endif
+                    </li>
+                @endforeach
+            </ul>
+        </div>
+        <button type="button" class="bm-notice-close" onclick="this.closest('.bm-notice-banner').style.display='none'" title="Dismiss">&times;</button>
+    </div>
+@endif
+
 <h3>1. Submitted Exams (Waiting for Generation)</h3>
 
 @unless($hasDdps)
-    <p role="alert"><strong>Note:</strong> The Deputy has not uploaded the DDPS yet, so submitted exams cannot be generated until DDPS is uploaded.</p>
+    <div class="bm-notice-banner" role="alert">
+        <div><strong>Notice:</strong> The Deputy has not uploaded the DDPS yet, so submitted exams cannot be generated until DDPS is uploaded.</div>
+        <button type="button" class="bm-notice-close" onclick="this.closest('.bm-notice-banner').style.display='none'" title="Dismiss">&times;</button>
+    </div>
 @endunless
 
 <table border="1" cellpadding="4">

@@ -44,6 +44,10 @@ class ExamQuestion extends Model
 
     public function statusLabel(): string
     {
+        if ($this->status === 'draft' && !empty($this->deputy_notes)) {
+            return 'Revision requested';
+        }
+
         return ucfirst(str_replace('_', ' ', $this->status));
     }
 

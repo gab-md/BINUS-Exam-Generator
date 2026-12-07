@@ -13,6 +13,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use App\Support\ExamPaperPreview;
+use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\HeaderUtils;
 
 class PageController extends Controller
 {
@@ -171,9 +173,13 @@ class PageController extends Controller
                 // Silently allow upload to proceed if sync encounters issue
             }
 
-            $this->notifyLecturers($hadDdps
+            $this->notifyAllUsers($hadDdps
                 ? 'The DDPS has been updated by the Deputy. Please check the latest version in Documents.'
-                : 'The Deputy has uploaded the DDPS. Please check it in Documents.');
+                : 'The Deputy has uploaded the DDPS. Please check it in Documents.', auth()->id());
+        } else {
+            $docLabel = ExamDocument::TYPES[$validated['type']] ?? $validated['type'];
+            $uploaderName = auth()->user()?->name ?: 'A user';
+            $this->notifyAllUsers($uploaderName . ' uploaded a ' . $docLabel . ' document (' . $file->getClientOriginalName() . ').', auth()->id());
         }
 
         return redirect()->route('documents.index')->with('success', 'Document uploaded.');
@@ -808,6 +814,15 @@ class PageController extends Controller
         };
     }
 
+    private function notifyAllUsers(string $message, ?int $excludeUserId = null): void
+    {
+        $ids = User::when($excludeUserId, fn ($q) => $q->where('id', '!=', $excludeUserId))
+            ->pluck('id');
+        foreach ($ids as $id) {
+            LecturerNotification::create(['user_id' => $id, 'message' => $message]);
+        }
+    }
+
     private function notifyLecturers(string $message): void
     {
         $period = $this->currentAcademicPeriod();
@@ -1260,11 +1275,13 @@ class PageController extends Controller
             ->unique()
             ->all();
 
-        $draftByCourseKey = $questions
-            ->where('status', 'draft')
-            ->keyBy(fn($q) => $q->course_id . '-' . $q->class_type);
+        $questionByCourseKey = $questions
+            ->groupBy(fn($q) => $q->course_id . '-' . $q->class_type)
+            ->map(fn($group) => $group->filter(fn($q) => $q->status !== 'draft')
+                ->sortByDesc('updated_at')
+                ->first() ?? $group->sortByDesc('updated_at')->first());
 
-        return view('questions.index', compact('questions', 'assignments', 'finalizedCourseKeys', 'hasDdps', 'coCourseIds', 'draftByCourseKey'));
+        return view('questions.index', compact('questions', 'assignments', 'finalizedCourseKeys', 'hasDdps', 'coCourseIds', 'questionByCourseKey'));
     }
 
     public function createQuestion(Request $request)
@@ -1294,7 +1311,7 @@ class PageController extends Controller
             $draft = ExamQuestion::where('id', $request->query('draft'))
                 ->where('lecturer_id', auth()->id())
                 ->where('academic_period', $period)
-                ->where('status', 'draft')
+                ->whereIn('status', ['draft', 'revision_requested'])
                 ->firstOrFail();
 
             abort_unless(
@@ -1335,6 +1352,12 @@ class PageController extends Controller
                 ->exists();
 
             abort_if($isFinalized, 403, 'This exam has already been finalized by the Deputy and cannot be edited or filled in further.');
+
+            abort_if(
+                $this->hasSubmittedExamForAssignment($selectedAssignment, $period, $draft),
+                403,
+                'Exam questions for this assignment have already been submitted to SCC.'
+            );
         }
 
         $sections = $draft?->sections() ?: [ExamQuestion::blankSection()];
@@ -1408,9 +1431,15 @@ class PageController extends Controller
             $draft = ExamQuestion::where('id', $validated['draft_id'])
                 ->where('lecturer_id', auth()->id())
                 ->where('academic_period', $period)
-                ->where('status', 'draft')
+                ->whereIn('status', ['draft', 'revision_requested'])
                 ->firstOrFail();
         }
+
+        abort_if(
+            $this->hasSubmittedExamForAssignment($assignment, $period, $draft),
+            403,
+            'Exam questions for this assignment have already been submitted to SCC.'
+        );
 
         if ($action === 'add_section'
             || str_starts_with($action, 'add_question_')
@@ -1439,7 +1468,7 @@ class PageController extends Controller
         }
 
         $draft = $this->saveDraft($draft, $assignment, $clean);
-        $draft->update(['status' => 'submitted']);
+        $draft->update(['status' => 'submitted', 'deputy_notes' => null]);
 
         return redirect()->route('questions.index')->with('success', 'Exam questions submitted to SCC.');
     }
@@ -1736,10 +1765,15 @@ class PageController extends Controller
         if ($question->custom_file_path && Storage::exists($question->custom_file_path)) {
             $fullPath = Storage::path($question->custom_file_path);
             $ext = strtolower(pathinfo($fullPath, PATHINFO_EXTENSION));
+            $filename = $this->examFilename(
+                $question->courseLabel(),
+                $this->detectExamKindForPeriod($question->academic_period ?? $this->currentAcademicPeriod()),
+                'pdf'
+            );
             if ($ext === 'pdf') {
                 return response()->file($fullPath, [
                     'Content-Type' => 'application/pdf',
-                    'Content-Disposition' => ($request->boolean('download') ? 'attachment' : 'inline') . '; filename="exam-preview.pdf"',
+                    'Content-Disposition' => $this->examFileDisposition($request->boolean('download'), $filename),
                     'Cache-Control' => 'no-store, no-cache, must-revalidate',
                 ]);
             }
@@ -1751,10 +1785,11 @@ class PageController extends Controller
                 if (is_file($pdfPath)) {
                     return response()->file($pdfPath, [
                         'Content-Type' => 'application/pdf',
-                        'Content-Disposition' => ($request->boolean('download') ? 'attachment' : 'inline') . '; filename="exam-preview.pdf"',
+                        'Content-Disposition' => $this->examFileDisposition($request->boolean('download'), $filename),
                         'Cache-Control' => 'no-store, no-cache, must-revalidate',
                     ]);
                 }
+                abort(500, 'The uploaded Word file could not be converted to PDF for preview.');
             }
         }
 
@@ -1822,7 +1857,10 @@ class PageController extends Controller
 
         return response($pdf, 200, [
             'Content-Type' => 'application/pdf',
-            'Content-Disposition' => ($download ? 'attachment' : 'inline') . '; filename="exam-preview.pdf"',
+            'Content-Disposition' => $this->examFileDisposition(
+                $download,
+                $this->examFilename($assignment->label(), $info['exam_period'] ?? null, 'pdf')
+            ),
             'Cache-Control' => 'no-store, no-cache, must-revalidate',
         ]);
     }
@@ -1854,7 +1892,13 @@ class PageController extends Controller
         if ($question->custom_file_path && Storage::exists($question->custom_file_path)) {
             $ext = strtolower(pathinfo($question->custom_file_path, PATHINFO_EXTENSION));
             if ($ext === 'docx') {
-                return response()->download(Storage::path($question->custom_file_path), 'exam-preview.docx');
+                $filename = $this->examFilename(
+                    $question->courseLabel(),
+                    $this->detectExamKindForPeriod($question->academic_period ?? $this->currentAcademicPeriod()),
+                    'docx'
+                );
+
+                return response()->download(Storage::path($question->custom_file_path), $filename);
             }
         }
 
@@ -1884,8 +1928,34 @@ class PageController extends Controller
 
         return response($docx, 200, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-            'Content-Disposition' => 'attachment; filename="exam-preview.docx"',
+            'Content-Disposition' => $this->examFileDisposition(
+                true,
+                $this->examFilename($assignment->label(), $info['exam_period'] ?? null, 'docx')
+            ),
         ]);
+    }
+
+    private function examFilename(string $title, ?string $examPeriod, string $extension): string
+    {
+        $period = strtoupper((string) $examPeriod);
+        $examName = preg_match('/\bUTS\b|TENGAH|\bMID\b/', $period)
+            ? 'Midterms'
+            : (preg_match('/\bUAS\b|AKHIR|\bFINAL\b/', $period) ? 'Finals' : 'Exam');
+        $filename = trim($title) . ' ' . $examName . '.' . $extension;
+
+        return str_replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], '-', $filename);
+    }
+
+    private function examFileDisposition(bool $download, string $filename): string
+    {
+        $fallback = preg_replace('/[^A-Za-z0-9._-]+/', '-', Str::ascii($filename));
+        $fallback = trim((string) $fallback, '-.');
+
+        return HeaderUtils::makeDisposition(
+            $download ? 'attachment' : 'inline',
+            $filename,
+            $fallback !== '' ? $fallback : 'exam'
+        );
     }
 
     private function myAssignments()
@@ -1930,7 +2000,7 @@ class PageController extends Controller
         $user = auth()->user();
         if ($user->isLecturer()) {
             abort_unless($question->lecturer_id === $user->id, 403, 'This is not your exam.');
-            if ($question->status === 'draft') {
+            if (in_array($question->status, ['draft', 'revision_requested'], true)) {
                 return redirect()->route('questions.create', ['draft' => $question->id]);
             }
         } else {
@@ -2025,6 +2095,23 @@ class PageController extends Controller
         return false;
     }
 
+    private function hasSubmittedExamForAssignment(
+        CoursePicAssignment $assignment,
+        string $period,
+        ?ExamQuestion $except = null
+    ): bool {
+        $query = ExamQuestion::where('course_id', $assignment->course_id)
+            ->where('class_type', $assignment->class_type)
+            ->where('academic_period', $period)
+            ->whereIn('status', ['submitted', 'generated', 'approved', 'revision_requested', 'finalized']);
+
+        if ($except) {
+            $query->where('id', '!=', $except->id);
+        }
+
+        return $query->exists();
+    }
+
     public function examGenerate()
     {
         return redirect()->route('exam-recheck');
@@ -2095,7 +2182,7 @@ class PageController extends Controller
         $note = trim((string) ($validated['notes'] ?? ''));
         $question->update([
             'status' => 'draft',
-            'deputy_notes' => $note !== '' ? $note : null,
+            'deputy_notes' => $note !== '' ? $note : 'Please revise the exam and resubmit it to SCC.',
         ]);
 
         if ($question->lecturer_id) {
@@ -2117,20 +2204,34 @@ class PageController extends Controller
             'file' => ['required', 'file', 'mimes:doc,docx', 'max:10240'],
         ]);
 
-        if ($question->custom_file_path && Storage::exists($question->custom_file_path)) {
-            $oldPdf = preg_replace('/\.docx?$/i', '.pdf', $question->custom_file_path);
-            Storage::delete($question->custom_file_path);
-            if ($oldPdf && $oldPdf !== $question->custom_file_path && Storage::exists($oldPdf)) {
+        $path = $request->file('file')->store('custom-exams');
+        if (!$path) {
+            return redirect()->route('questions.show', $question)
+                ->with('error', 'The Word file could not be saved. Please try again.');
+        }
+
+        $fullDocx = Storage::path($path);
+        $fullPdf = preg_replace('/\.docx?$/i', '.pdf', $fullDocx);
+        $relativePdf = preg_replace('/\.docx?$/i', '.pdf', $path);
+        if (!$this->convertDocxToPdf($fullDocx, $fullPdf)) {
+            Storage::delete([$path, $relativePdf]);
+
+            return redirect()->route('questions.show', $question)
+                ->with('error', 'The new Word file could not be converted to PDF, so the existing preview was kept. Please try again or contact an administrator.');
+        }
+
+        $oldPath = $question->custom_file_path;
+        $question->update(['custom_file_path' => $path]);
+        if ($oldPath && $oldPath !== $path && Storage::exists($oldPath)) {
+            $oldPdf = preg_replace('/\.docx?$/i', '.pdf', $oldPath);
+            Storage::delete($oldPath);
+            if ($oldPdf && $oldPdf !== $oldPath && Storage::exists($oldPdf)) {
                 Storage::delete($oldPdf);
             }
         }
 
-        $path = $request->file('file')->store('custom-exams');
-        $fullDocx = Storage::path($path);
-        $fullPdf = preg_replace('/\.docx?$/i', '.pdf', $fullDocx);
-        $this->convertDocxToPdf($fullDocx, $fullPdf);
-
-        $question->update(['custom_file_path' => $path]);
+        $sccName = auth()->user()?->name ?: 'SCC';
+        $this->notifyAllUsers($sccName . ' reuploaded an edited exam file for "' . ($question->title ?: $question->courseLabel()) . '".', auth()->id());
 
         return redirect()->route('questions.show', $question)->with('success', 'Edited exam file uploaded.');
     }
@@ -2141,29 +2242,138 @@ class PageController extends Controller
             return false;
         }
 
-        $in = str_replace("'", "''", str_replace('/', '\\', $docxPath));
-        $out = str_replace("'", "''", str_replace('/', '\\', $pdfPath));
-        $ps = "\$word = \$null; \$doc = \$null; try { "
-            . "\$word = New-Object -ComObject Word.Application; "
-            . "\$word.Visible = \$false; \$word.DisplayAlerts = 0; "
-            . "\$doc = \$word.Documents.Open('{$in}', \$false, \$true); "
-            . "\$doc.ExportAsFixedFormat('{$out}', 17); "
-            . "} finally { "
-            . "if (\$doc) { try { \$doc.Close(\$false) } catch {} } "
-            . "if (\$word) { try { \$word.Quit() } catch {} } "
-            . "}";
+        @set_time_limit(90);
+        $in = str_replace('/', '\\', $docxPath);
+        $out = str_replace('/', '\\', $pdfPath);
+        @unlink($pdfPath);
+        $vbs = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'w2p_' . uniqid('', true) . '.vbs';
+        $script = "On Error Resume Next\r\n"
+            . "Set word = CreateObject(\"Word.Application\")\r\n"
+            . "If Err.Number <> 0 Then Fail 1\r\n"
+            . "If Not IsObject(word) Then Fail 1\r\n"
+            . "word.Visible = False\r\n"
+            . "word.DisplayAlerts = 0\r\n"
+            . "word.AutomationSecurity = 3\r\n"
+            . "If Err.Number <> 0 Then Fail 1\r\n"
+            . "Set doc = word.Documents.Open(WScript.Arguments(0), False, True, False, \"\", \"\", True, \"\", \"\", 0, 0, False, False, 0, True)\r\n"
+            . "If Err.Number <> 0 Then Fail 2\r\n"
+            . "If Not IsObject(doc) Then Fail 2\r\n"
+            . "doc.ExportAsFixedFormat WScript.Arguments(1), 17\r\n"
+            . "If Err.Number <> 0 Then Fail 3\r\n"
+            . "doc.Close False\r\n"
+            . "word.Quit\r\n";
+        $script .= "If Err.Number <> 0 Then Fail 4\r\n"
+            . "WScript.Quit 0\r\n"
+            . "Sub Fail(stage)\r\n"
+            . "  errorNumber = Err.Number\r\n"
+            . "  errorDescription = Err.Description\r\n"
+            . "  If errorNumber = 0 Then errorDescription = \"COM automation returned no object at this stage\"\r\n"
+            . "  WScript.StdErr.WriteLine CStr(stage) & \":\" & CStr(errorNumber) & \" \" & errorDescription\r\n"
+            . "  Err.Clear\r\n"
+            . "  On Error Resume Next\r\n"
+            . "  If IsObject(doc) Then doc.Close False\r\n"
+            . "  If IsObject(word) Then word.Quit\r\n"
+            . "  WScript.Quit stage\r\n"
+            . "End Sub\r\n";
+        if (file_put_contents($vbs, $script) === false) {
+            logger()->error('DOCX to PDF conversion script could not be written.', ['script_path' => $vbs]);
 
-        try {
-            $process = new \Symfony\Component\Process\Process([
-                'powershell', '-NoProfile', '-NonInteractive', '-Command', $ps,
-            ]);
-            $process->setTimeout(30);
-            $process->run();
-        } catch (\Throwable $e) {
             return false;
         }
 
-        return is_file($pdfPath);
+        try {
+            $process = new \Symfony\Component\Process\Process([
+                'cscript.exe', '//NoLogo', $vbs, $in, $out,
+            ]);
+            $process->setTimeout(20);
+            $process->run();
+        } catch (\Throwable $e) {
+            @unlink($vbs);
+            logger()->error('DOCX to PDF conversion process failed.', ['exception' => $e]);
+
+            return false;
+        }
+        @unlink($vbs);
+
+        $pdfSignature = is_file($pdfPath) ? file_get_contents($pdfPath, false, null, 0, 5) : false;
+        if (!$process->isSuccessful() || $pdfSignature !== '%PDF-') {
+            logger()->warning('DOCX to PDF conversion did not produce a PDF.', [
+                'exit_code' => $process->getExitCode(),
+                'error_output' => trim($process->getErrorOutput()),
+                'output_exists' => is_file($pdfPath),
+                'output_size' => is_file($pdfPath) ? filesize($pdfPath) : 0,
+            ]);
+
+            return strtolower(pathinfo($docxPath, PATHINFO_EXTENSION)) === 'docx'
+                && $this->convertDocxWithPhpWord($docxPath, $pdfPath);
+        }
+
+        return true;
+    }
+
+    private function convertDocxWithPhpWord(string $docxPath, string $pdfPath): bool
+    {
+        try {
+            $document = \PhpOffice\PhpWord\IOFactory::load($docxPath, 'Word2007');
+            $html = \PhpOffice\PhpWord\IOFactory::createWriter($document, 'HTML')->getContent();
+            $html = preg_replace('/\bpage\s*:\s*page\d+\s*;?/i', '', $html);
+            // Remove PHPWord's global table/td border & giant paragraph margin rules
+            $html = preg_replace('/<style>.*?<\/style>/is', '', $html, 1);
+            $html = str_ireplace(["'BenguiatGot Bk BT'", '"BenguiatGot Bk BT"', 'BenguiatGot Bk BT'], 'benguiatgot, freesans', $html);
+            $html = str_ireplace(["'Times New Roman'", '"Times New Roman"', 'Times New Roman'], 'timesnewroman, freeserif', $html);
+            $cleanCss = '<style>
+                @page { margin: 15mm 10mm 18mm 15mm; }
+                body { font-family: benguiatgot, freesans, sans-serif; font-size: 10pt; color: #000; }
+                table { border-collapse: collapse; width: 100%; margin-bottom: 4pt; border: none; }
+                td, th { vertical-align: top; padding: 2pt 4pt; border: none; }
+                p { margin: 0 0 2pt 0; }
+            </style>';
+            $html = preg_replace('/<\/head>/i', $cleanCss . '</head>', $html, 1) ?: ($cleanCss . $html);
+
+            $tempDir = storage_path('app/mpdf');
+            \Illuminate\Support\Facades\File::ensureDirectoryExists($tempDir);
+            set_error_handler(fn ($no, $msg, $file) => str_contains($file, DIRECTORY_SEPARATOR . 'mpdf' . DIRECTORY_SEPARATOR));
+            try {
+                $cfg = (new \Mpdf\Config\ConfigVariables())->getDefaults();
+                $fontCfg = (new \Mpdf\Config\FontVariables())->getDefaults();
+                $fontDir = storage_path('fonts');
+                $extraFonts = [];
+                if (is_file($fontDir . '/times.ttf')) {
+                    $extraFonts['timesnewroman'] = ['R' => 'times.ttf', 'B' => 'timesbd.ttf', 'I' => 'timesi.ttf', 'BI' => 'timesbi.ttf'];
+                }
+                if (is_file($fontDir . '/BenguiatGotBkBT.ttf')) {
+                    $extraFonts['benguiatgot'] = ['R' => 'BenguiatGotBkBT.ttf'];
+                }
+
+                $mpdf = new \Mpdf\Mpdf([
+                    'mode' => 'utf-8',
+                    'format' => 'A4',
+                    'default_font' => 'freesans',
+                    'tempDir' => $tempDir,
+                    'fontDir' => array_merge($cfg['fontDir'], [$fontDir]),
+                    'fontdata' => $fontCfg['fontdata'] + $extraFonts,
+                ]);
+                $mpdf->SetTitle('Exam preview');
+                ini_set('pcre.backtrack_limit', '10000000');
+                $mpdf->WriteHTML($html);
+                $pdf = $mpdf->Output('', 'S');
+            } finally {
+                restore_error_handler();
+            }
+            $written = file_put_contents($pdfPath, $pdf);
+            if (!str_starts_with($pdf, '%PDF-') || $written !== strlen($pdf)) {
+                throw new \RuntimeException('The PHPWord fallback did not produce a complete PDF.');
+            }
+
+            logger()->info('DOCX converted to PDF with PHPWord after Word automation failed.');
+
+            return true;
+        } catch (\Throwable $e) {
+            @unlink($pdfPath);
+            logger()->warning('PHPWord DOCX-to-PDF fallback failed.', ['exception' => $e]);
+
+            return false;
+        }
     }
 
     public function approveQuestion(ExamQuestion $question)

@@ -9,14 +9,23 @@
 </p>
 
 @if($question->deputy_notes && in_array($question->status, ['revision_requested'], true))
-    <p role="alert"><strong>Deputy notes for SCC:</strong> {{ $question->deputy_notes }}</p>
+    <div class="bm-notice-banner" role="alert">
+        <div><strong>Deputy notes for SCC:</strong> {{ $question->deputy_notes }}</div>
+        <button type="button" class="bm-notice-close" onclick="this.closest('.bm-notice-banner').style.display='none'" title="Dismiss">&times;</button>
+    </div>
 @endif
 
 @php($role = auth()->user()->role)
 
 @if($role === 'scc')
-    <h3>Exam Preview</h3>
-    <iframe src="{{ route('questions.preview.saved', [$question, 'v' => $question->updated_at?->timestamp]) }}" style="width: 100%; height: 680px; border: 1px solid #cbd5e0; border-radius: 6px; margin-bottom: 16px;"></iframe>
+    <p style="margin-bottom: 16px;">
+        <a href="{{ route('questions.preview.saved', [$question, 'v' => $question->updated_at?->timestamp]) }}"
+           target="_blank"
+           rel="noopener"
+           style="display: inline-block; padding: 6px 13px; border: 1px solid #cbd5e0; border-radius: 4px; background: #f8fafc; font-weight: 600;">
+            Preview in New Tab
+        </a>
+    </p>
 
     @if($question->status === 'submitted')
         <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px;">
