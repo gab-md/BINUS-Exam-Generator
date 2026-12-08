@@ -2248,8 +2248,42 @@ class PageController extends Controller
 
     private function convertDocxToPdf(string $docxPath, string $pdfPath): bool
     {
+        $source = $docxPath;
+        $fontCopy = null;
+
+        // If BenguiatGot is not installed, convert a temporary copy that uses Times New Roman instead.
+        // The stored Word file itself is never changed.
+        if (is_file($docxPath)
+            && strtolower(pathinfo($docxPath, PATHINFO_EXTENSION)) === 'docx'
+            && !$this->benguiatFontInstalled()) {
+            $fontCopy = $this->docxWithTimesFont($docxPath);
+            $source = $fontCopy ?? $docxPath;
+        }
+
+        try {
+            return $this->runDocxToPdf($source, $pdfPath);
+        } finally {
+            if ($fontCopy) {
+                @unlink($fontCopy);
+            }
+        }
+    }
+
+    private function runDocxToPdf(string $docxPath, string $pdfPath): bool
+    {
         if (!is_file($docxPath)) {
             return false;
+        }
+
+        // LibreOffice first: it is quick, needs no Word, and keeps the layout. Word and PHPWord are fallbacks.
+        if ($this->convertDocxWithLibreOffice($docxPath, $pdfPath)) {
+            return true;
+        }
+
+        // Word automation only exists on Windows.
+        if (PHP_OS_FAMILY !== 'Windows') {
+            return strtolower(pathinfo($docxPath, PATHINFO_EXTENSION)) === 'docx'
+                && $this->convertDocxWithPhpWord($docxPath, $pdfPath);
         }
 
         @set_time_limit(120);
@@ -2342,13 +2376,191 @@ class PageController extends Controller
         }
         @unlink($vbs);
 
-        // A timeout on the last attempt rejects the upload (as before); other failures use the fallback.
         if ($timedOut) {
             return false;
         }
 
         return strtolower(pathinfo($docxPath, PATHINFO_EXTENSION)) === 'docx'
             && $this->convertDocxWithPhpWord($docxPath, $pdfPath);
+    }
+
+    private function benguiatFontInstalled(): bool
+    {
+        try {
+            if (PHP_OS_FAMILY === 'Windows') {
+                foreach (['HKLM', 'HKCU'] as $hive) {
+                    $query = new \Symfony\Component\Process\Process([
+                        'reg', 'query', $hive . '\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts', '/f', 'BenguiatGot',
+                    ]);
+                    $query->setTimeout(10);
+                    $query->run();
+                    if ($query->isSuccessful()) {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            $list = new \Symfony\Component\Process\Process(['fc-list', ':family=BenguiatGot Bk BT']);
+            $list->setTimeout(10);
+            $list->run();
+
+            return $list->isSuccessful() && trim($list->getOutput()) !== '';
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /** Temporary copy of the docx with every BenguiatGot font name replaced by Times New Roman. */
+    private function docxWithTimesFont(string $docxPath): ?string
+    {
+        $copy = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'font_' . uniqid('', true) . '.docx';
+        if (!@copy($docxPath, $copy)) {
+            return null;
+        }
+
+        $zip = new \ZipArchive();
+        if ($zip->open($copy) !== true) {
+            @unlink($copy);
+
+            return null;
+        }
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $name = $zip->getNameIndex($i);
+            if (!preg_match('#^word/[^/]+\.xml$#', $name)) {
+                continue;
+            }
+            $xml = $zip->getFromIndex($i);
+            $replaced = preg_replace('/BenguiatGot(?: Bk BT)?/i', 'Times New Roman', $xml);
+            if ($replaced !== null && $replaced !== $xml) {
+                $zip->addFromString($name, $replaced);
+            }
+        }
+        $zip->close();
+
+        return $copy;
+    }
+
+    /** Environment variables LibreOffice needs on Windows, filled in when PHP did not inherit them. */
+    private function windowsEnvironment(): ?array
+    {
+        if (PHP_OS_FAMILY !== 'Windows') {
+            return null;
+        }
+
+        $user = getenv('USERNAME') ?: get_current_user();
+        $profile = getenv('USERPROFILE') ?: 'C:\\Users\\' . $user;
+        $root = getenv('SystemRoot') ?: 'C:\\Windows';
+
+        return [
+            'SystemRoot' => $root,
+            'windir' => $root,
+            'ComSpec' => getenv('ComSpec') ?: $root . '\\System32\\cmd.exe',
+            'USERPROFILE' => $profile,
+            'APPDATA' => getenv('APPDATA') ?: $profile . '\\AppData\\Roaming',
+            'LOCALAPPDATA' => getenv('LOCALAPPDATA') ?: $profile . '\\AppData\\Local',
+            'TEMP' => sys_get_temp_dir(),
+            'TMP' => sys_get_temp_dir(),
+            'HOMEDRIVE' => getenv('HOMEDRIVE') ?: 'C:',
+            'HOMEPATH' => getenv('HOMEPATH') ?: '\\Users\\' . $user,
+            'PATH' => getenv('PATH') ?: $root . '\\System32;' . $root,
+        ];
+    }
+
+    /** What PHP can see about its own launch context, to explain why soffice/Word fail only from PHP. */
+    private function launchContext(): array
+    {
+        $names = ['SystemRoot', 'windir', 'ComSpec', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'HOMEDRIVE', 'HOMEPATH', 'PATH'];
+        $context = [
+            'sapi' => PHP_SAPI,
+            'username' => getenv('USERNAME') ?: null,
+            'env_present' => array_combine($names, array_map(fn ($n) => getenv($n) !== false && getenv($n) !== '', $names)),
+        ];
+
+        try {
+            $who = new \Symfony\Component\Process\Process(['whoami', '/groups']);
+            $who->setTimeout(10);
+            $who->run();
+            $context['elevated'] = str_contains($who->getOutput(), 'S-1-16-12288');
+        } catch (\Throwable $e) {
+            $context['elevated'] = null;
+        }
+
+        return $context;
+    }
+
+    private function findLibreOffice(): ?string
+    {
+        $candidates = array_filter([
+            env('LIBREOFFICE_PATH'),
+            'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
+            'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe',
+            '/usr/bin/soffice',
+            '/usr/bin/libreoffice',
+            '/opt/libreoffice/program/soffice',
+        ]);
+        foreach ($candidates as $candidate) {
+            if (is_file($candidate)) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    private function convertDocxWithLibreOffice(string $docxPath, string $pdfPath): bool
+    {
+        $soffice = $this->findLibreOffice();
+        if (!$soffice) {
+            logger()->warning('LibreOffice was not found, skipping it for DOCX to PDF conversion.');
+
+            return false;
+        }
+
+        $outDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lo_out_' . uniqid('', true);
+        $profileUri = 'file:///' . ltrim(str_replace([' ', '\\'], ['%20', '/'], sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lo_profile'), '/');
+        $generated = $outDir . DIRECTORY_SEPARATOR . pathinfo($docxPath, PATHINFO_FILENAME) . '.pdf';
+        @mkdir($outDir, 0777, true);
+
+        try {
+            $args = [$soffice, '--headless', '--norestore'];
+            if (PHP_OS_FAMILY !== 'Windows') {
+                $args[] = '-env:UserInstallation=' . $profileUri;
+            }
+            $process = new \Symfony\Component\Process\Process(
+                array_merge($args, ['--convert-to', 'pdf', '--outdir', $outDir, $docxPath]),
+                null,
+                $this->windowsEnvironment()
+            );
+            $process->setTimeout(90);
+            $process->run();
+
+            $signature = is_file($generated) ? file_get_contents($generated, false, null, 0, 5) : false;
+            if ($signature === '%PDF-' && @copy($generated, $pdfPath)) {
+                logger()->info('DOCX converted to PDF with LibreOffice.');
+
+                return true;
+            }
+
+            logger()->warning('LibreOffice did not produce a PDF.', [
+                'exit_code' => $process->getExitCode(),
+                'error_output' => trim($process->getErrorOutput()),
+                'output' => trim($process->getOutput()),
+                'command' => $process->getCommandLine(),
+                'files_in_out_dir' => is_dir($outDir) ? array_values(array_diff(scandir($outDir), ['.', '..'])) : [],
+            ]);
+            logger()->warning('LibreOffice launch context.', $this->launchContext());
+
+            return false;
+        } catch (\Throwable $e) {
+            logger()->warning('LibreOffice DOCX-to-PDF conversion failed.', ['exception' => $e]);
+
+            return false;
+        } finally {
+            @unlink($generated);
+            @rmdir($outDir);
+        }
     }
 
     /** PIDs of the WINWORD.EXE processes running right now. */
