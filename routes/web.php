@@ -43,6 +43,7 @@ Route::middleware(['auth', 'password.changed', 'pic'])->group(function () {
         Route::post('/questions', [PageController::class, 'storeQuestion'])->name('questions.store');
         Route::delete('/questions/{question}/draft', [PageController::class, 'deleteDraft'])->whereNumber('question')->name('questions.draft.destroy');
         Route::post('questions/preview', [PageController::class, 'previewQuestion'])->name('questions.preview');
+        Route::get('/questions/preview/{token}', [PageController::class, 'showPreview'])->name('questions.preview.show');
         Route::post('questions/preview/docx', [PageController::class, 'previewQuestionDocx'])->name('questions.preview.docx');
     });
 

@@ -251,6 +251,32 @@
         const enableMathQuill = mathquill4quill();
         const editors = [];
 
+        function blockImagePaste(e){
+            const dt = e.clipboardData || e.dataTransfer;
+            if (!dt) return;
+
+            const hasImageFile = Array.from(dt.files || []).some(f => f.type.startsWith('image/'));
+            const html = dt.getData ? dt.getData('text/html') : '';
+            const hasImgTag = /<img\b/i.test(html);
+
+            if (!hasImageFile && !hasImgTag) return;
+
+            e.preventDefault();
+            e.stopPropagation();
+
+            const message = 'Pasting or dragging images into the editor is not allowed. '
+                + 'Please save the image to your computer and upload it manually using the image button in the toolbar.';
+            if (typeof window.showBinusModal === 'function'){
+                window.showBinusModal({
+                    title: 'Image Paste Not Allowed',
+                    message: message,
+                    confirmText: 'OK'
+                });
+            } else {
+                alert(message);
+            }
+        }
+
         const toolbarHTML = `
             <div>
                 <span class="ql-formats">
@@ -341,6 +367,10 @@
             });
 
             quill.options.modules.formula = true;
+
+            // Block pasted / dropped images
+            editorEl.addEventListener('paste', blockImagePaste, true);
+            editorEl.addEventListener('drop', blockImagePaste, true);
 
             quill.getModule('toolbar').addHandler('image', function (){
                 const range = quill.getSelection(true);

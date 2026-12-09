@@ -10,6 +10,7 @@ use App\Models\ExamQuestion;
 use App\Models\LecturerNotification;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use App\Support\ExamPaperPreview;
@@ -1740,6 +1741,23 @@ class PageController extends Controller
 
     public function previewQuestion(Request $request)
     {
+        $token = Str::uuid()->toString();
+
+        Cache::put("exam_preview:$token", [
+            'user' => auth()->id(),
+            'data' => $request->input(),
+        ], now()->addMinutes(30));
+
+        return redirect()->route('questions.preview.show', $token);
+    }
+
+    public function showPreview(Request $request, string $token)
+    {
+        $payload = Cache::get("exam_preview:$token");
+        abort_unless($payload && $payload['user'] === auth()->id(), 404);
+
+        $request->merge($payload['data']);
+    
         $assignments = $this->myAssignments();
         $validated = $request->validate(array_merge([
             'assignment_id' => ['required', 'integer', Rule::in($assignments->pluck('id')->all())],
