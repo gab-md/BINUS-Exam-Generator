@@ -10,7 +10,7 @@ class ExamQuestion extends Model
 {
     protected $fillable = [
         'title', 'course_id', 'class_type', 'academic_period', 'lecturer_id', 'content', 'custom_file_path', 'status',
-        'deputy_notes', 'approved_at', 'finalized_at',
+        'deputy_notes', 'approved_at', 'finalized_at', 'formula_svgs', 'formula_pngs',
     ];
 
     protected function casts(): array

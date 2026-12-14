@@ -1395,6 +1395,8 @@ class PageController extends Controller
             'draft_id' => ['nullable', 'integer'],
             'assignment_id' => ['required', 'integer', Rule::in($assignments->pluck('id')->all())],
             'action' => ['required', 'string'],
+            'formula_svgs' => ['nullable', 'string', 'max:3000000'],
+            'formula_pngs' => ['nullable', 'string', 'max:6000000'],
         ], $this->contentRules()));
 
         $assignment = $assignments->firstWhere('id', (int) $validated['assignment_id']);
@@ -1450,12 +1452,14 @@ class PageController extends Controller
             || str_starts_with($action, 'remove_subquestion_')) {
             $sections = $this->addSlot($sections, $action);
             $draft = $this->saveDraft($draft, $assignment, $sections);
+            $this->storeFormulaImages($draft, $request);
 
             return redirect()->route('questions.create', ['draft' => $draft->id]);
         }
 
         if ($action === 'save_draft') {
             $draft = $this->saveDraft($draft, $assignment, $sections);
+            $this->storeFormulaImages($draft, $request);
 
             return redirect()->route('questions.create', ['draft' => $draft->id])->with('success', 'Draft saved.');
         }
@@ -1469,6 +1473,7 @@ class PageController extends Controller
         }
 
         $draft = $this->saveDraft($draft, $assignment, $clean);
+        $this->storeFormulaImages($draft, $request);
         $draft->update(['status' => 'submitted', 'deputy_notes' => null]);
 
         return redirect()->route('questions.index')->with('success', 'Exam questions submitted to SCC.');
@@ -1817,7 +1822,9 @@ class PageController extends Controller
             ->when($question->academic_period, fn ($q) => $q->where('academic_period', $question->academic_period))
             ->firstOrFail();
 
-        return $this->renderExamPdf($assignment, $question->sections(), [], $request->boolean('download'));
+        $svgs = json_decode((string) $question->formula_svgs, true);
+        
+        return $this->renderExamPdf($assignment, $question->sections(), is_array($svgs) ? $svgs : [], $request->boolean('download'));
     }
 
     private function renderExamPdf(CoursePicAssignment $assignment, array $sections, array $svgs = [], bool $download = false)
@@ -1927,7 +1934,9 @@ class PageController extends Controller
             ->when($question->academic_period, fn ($q) => $q->where('academic_period', $question->academic_period))
             ->firstOrFail();
 
-        return $this->renderExamDocx($assignment, $question->sections());
+        $pngs = json_decode((string) $question->formula_pngs, true);
+
+        return $this->renderExamDocx($assignment, $question->sections(), is_array($pngs) ? $pngs : []);
     }
 
     private function renderExamDocx(CoursePicAssignment $assignment, array $sections, array $pngs = [])
@@ -2013,6 +2022,20 @@ class PageController extends Controller
         }
 
         return ExamQuestion::create($values + ['lecturer_id' => auth()->id(), 'status' => 'draft']);
+    }
+
+    private function storeFormulaImages(ExamQuestion $question, Request $request): void
+    {
+        $values = [];
+        foreach (['formula_svgs', 'formula_pngs'] as $key){
+            $new = json_decode((string) $request->input($key), true);
+            if (is_array($new) && $new){
+                $values[$key] = json_encode($new);
+            }
+        }
+        if ($values){
+            $question->update($values);
+        }
     }
 
     public function showQuestion(ExamQuestion $question)
@@ -2200,10 +2223,16 @@ class PageController extends Controller
         ]);
 
         $note = trim((string) ($validated['notes'] ?? ''));
+        $oldPath = $question->custom_file_path;
         $question->update([
             'status' => 'draft',
             'deputy_notes' => $note !== '' ? $note : 'Please revise the exam and resubmit it to SCC.',
+            'custom_file_path' => null,
         ]);
+        if ($oldPath){
+            $oldPdf = preg_replace('/\.docx?$/i', '.pdf', $oldPath);
+            Storage::delete(array_filter([$oldPath, $oldPdf !== $oldPath ? $oldPdf : null]));
+        }
 
         if ($question->lecturer_id) {
             $sccName = auth()->user()?->name ?: 'SCC';

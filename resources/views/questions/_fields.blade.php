@@ -770,12 +770,15 @@
             }
         });
 
-        function submitFormWithAction(targetForm, actionVal) {
-            if (typeof window.syncExamQuillEditors === 'function') {
+        async function submitFormWithAction(targetForm, actionVal){
+            if (typeof window.syncExamQuillEditors === 'function'){
                 window.syncExamQuillEditors();
             }
+            if (typeof window.attachFormulaImages === 'function'){
+                await window.attachFormulaImages(targetForm);
+            }
             var hidden = targetForm.querySelector('input[type="hidden"][name="action"].js-modal-action');
-            if (!hidden) {
+            if (!hidden){
                 hidden = document.createElement('input');
                 hidden.type = 'hidden';
                 hidden.name = 'action';

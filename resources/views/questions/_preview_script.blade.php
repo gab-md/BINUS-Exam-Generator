@@ -147,6 +147,63 @@
             btn.disabled = false;
         }
     });
+
+    function setHiddenField(form, name, value){
+        let input = form.querySelector('input[type="hidden"][data-generated="' + name + '"]');
+        if (!input){
+            input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = name;
+            input.dataset.generated = name;
+            form.appendChild(input);
+        }
+        input.value = value;
+    }
+
+    // Renders every formula in the form and puts the images into hidden inputs
+    window.attachFormulaImages = async function (form){
+        const latexSet = new Set();
+        form.querySelectorAll('textarea.rich-editor').forEach(function (ta){
+            const container = ta.nextElementSibling && ta.nextElementSibling.nextElementSibling;
+            const quill = container && window.Quill ? window.Quill.find(container) : null;
+            if (quill){
+                const html = quill.root.innerHTML;
+                ta.value = (html === '<p><br></p>') ? '' : html;
+            }
+            new DOMParser().parseFromString(ta.value, 'text/html')
+                .querySelectorAll('.ql-formula').forEach(function (el){
+                    const latex = el.getAttribute('data-value');
+                    if (latex) latexSet.add(latex);
+                });
+        });
+
+        const svgs = {}, pngs = {};
+        if (latexSet.size){
+            try {
+                await loadMathJax();
+                for (const latex of latexSet){
+                    try {
+                        svgs[latex] = formulaToSvg(latex);
+                        pngs[latex] = await svgToPng(svgs[latex].svg);
+                    } catch (err) { }
+                }
+            } catch (err) { }
+        }
+        setHiddenField(form, 'formula_svgs', JSON.stringify(svgs));
+        setHiddenField(form, 'formula_pngs', JSON.stringify(pngs));
+    };
+
+    // Save draft and add/remove slot buttons
+    document.addEventListener('submit', async function (e){
+        const form = e.target;
+        if (e.defaultPrevented || !form.querySelector || !form.querySelector('textarea.rich-editor')) return;
+        e.preventDefault();
+        const submitter = e.submitter;
+        await window.attachFormulaImages(form);
+
+        if (submitter && submitter.name) setHiddenField(form, submitter.name, submitter.value);
+        form.submit();
+    });
 })();
 </script>
 @endpush
