@@ -15,39 +15,45 @@
     <h3>Upload Document</h3>
     <form method="POST" action="{{ route('documents.store') }}" enctype="multipart/form-data" onsubmit="return confirm('Are you sure you want to upload this document?')">
         @csrf
-        <p><label for="type">Document Type</label><br>
-            <select id="type" name="type" required onchange="toggleCourseSelect(this.value)">
-                @foreach($uploadTypes as $value => $label)
-                    <option value="{{ $value }}" @selected(old('type') === $value)>{{ $label }}</option>
-                @endforeach
-            </select>
-        </p>
-
-        @if(array_key_exists('CO', $uploadTypes))
-            <p id="course_select_container" style="{{ old('type', array_key_first($uploadTypes)) === 'CO' ? '' : 'display: none;' }}">
-                <label for="course_id">Course</label><br>
-                <select id="course_id" name="course_id">
-                    <option value="">-- Auto-detect from PDF (or choose course) --</option>
-                    @foreach($courses as $course)
-                        <option value="{{ $course->id }}" @selected((int) old('course_id') === $course->id)>{{ $course->name }}</option>
+        <div style="display: flex; flex-wrap: nowrap; align-items: flex-end; gap: 12px; overflow-x: auto; padding-bottom: 4px;">
+            <div>
+                <label for="type"><strong>Document Type</strong></label><br>
+                <select id="type" name="type" required onchange="toggleCourseSelect(this.value)">
+                    @foreach($uploadTypes as $value => $label)
+                        <option value="{{ $value }}" @selected(old('type') === $value)>{{ $label }}</option>
                     @endforeach
                 </select>
-                <br><small style="color: #666;">Leave empty to let the system auto-detect the course from the uploaded Course Outline PDF.</small>
-            </p>
-            <script>
-                function toggleCourseSelect(type) {
-                    var container = document.getElementById('course_select_container');
-                    if (container) {
-                        container.style.display = (type === 'CO') ? 'block' : 'none';
-                    }
-                }
-            </script>
-        @endif
+            </div>
 
-        <p><label for="file">File (pdf, doc, docx, xls, xlsx, ppt, pptx, csv, txt; max 10 MB)</label><br>
-            <input type="file" id="file" name="file" required>
-        </p>
-        <button type="submit">Upload</button>
+            @if(array_key_exists('CO', $uploadTypes))
+                <div id="course_select_container" style="{{ old('type', array_key_first($uploadTypes)) === 'CO' ? '' : 'display: none;' }}">
+                    <label for="course_id"><strong>Course</strong></label><br>
+                    <select id="course_id" name="course_id" title="Leave empty to auto-detect from Course Outline PDF">
+                        <option value="">-- Auto-detect from PDF --</option>
+                        @foreach($courses as $course)
+                            <option value="{{ $course->id }}" @selected((int) old('course_id') === $course->id)>{{ $course->name }}</option>
+                        @endforeach
+                    </select>
+                </div>
+                <script>
+                    function toggleCourseSelect(type) {
+                        var container = document.getElementById('course_select_container');
+                        if (container) {
+                            container.style.display = (type === 'CO') ? 'block' : 'none';
+                        }
+                    }
+                </script>
+            @endif
+
+            <div>
+                <label for="file"><strong>File</strong> <small style="color: #666;">(max 10 MB)</small></label><br>
+                <input type="file" id="file" name="file" required>
+            </div>
+
+            <div>
+                <button type="submit">Upload</button>
+            </div>
+        </div>
     </form>
     <hr>
 @endif

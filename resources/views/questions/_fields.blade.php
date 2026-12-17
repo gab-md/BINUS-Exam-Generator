@@ -683,6 +683,20 @@
                 var secLoChecked = secBox.querySelectorAll('input.js-section-lo:checked');
                 if (secLoChecked.length === 0) {
                     issues.push('Section ' + secNum + ' must have at least one LO selected.');
+                } else {
+                    var coveredQLos = new Set();
+                    secBox.querySelectorAll('.js-question-box input[name*="[lo][]"]:not([name*="[subquestions]"]):checked').forEach(function(cb) {
+                        coveredQLos.add(String(cb.value));
+                    });
+                    var missingSecLos = [];
+                    secLoChecked.forEach(function(cb) {
+                        if (!coveredQLos.has(String(cb.value))) {
+                            missingSecLos.push(String(cb.value));
+                        }
+                    });
+                    if (missingSecLos.length > 0) {
+                        issues.push('Section ' + secNum + ' must cover all selected Section LOs in its questions (missing: ' + missingSecLos.join(', ') + ').');
+                    }
                 }
                 if (secBox.querySelectorAll('.js-question-box').length === 0) {
                     issues.push('Section ' + secNum + ' needs at least one question.');

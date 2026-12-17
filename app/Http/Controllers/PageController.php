@@ -256,11 +256,13 @@ class PageController extends Controller
             'course_name' => '',
             'study_program' => '',
             'description' => '',
+            'sks' => null,
         ];
         $los = [];
         $rubrics = [];
         $topics = [];
         $schedule = [];
+        $evaluationLos = [];
 
         try {
             if (class_exists(\Smalot\PdfParser\Parser::class) && file_exists($fullPath)) {
@@ -268,10 +270,13 @@ class PageController extends Controller
                 $pdf = $parser->parseFile($fullPath);
                 $text = $pdf->getText();
 
-                // 1. Extract Course Code and Course Name
+                // 1. Extract Course Code, Course Name, and SKS
                 if (preg_match('/(?:Course Outline\s+)?([A-Z]{4}\d{7})\s*[-–—]?\s*([^\n\r\|]+)/i', $text, $m)) {
                     $info['course_code'] = trim($m[1]);
                     $info['course_name'] = trim($m[2]);
+                }
+                if (preg_match('/\b([1-6])\s*(?:SKS|SCU)\b|\(\s*([1-6])\s*\)\s*(?:\r?\n|\s)*Study Program/i', $text, $sksMatch)) {
+                    $info['sks'] = (int) ($sksMatch[1] ?: $sksMatch[2]);
                 }
 
                 // 2. Study Program
@@ -307,10 +312,11 @@ class PageController extends Controller
                     }
                 }
 
-                // 5. Assessment Rubric & 7. Schedule
+                // 5. Assessment Rubric, 7. Schedule & 8. Evaluation LOs
                 $pages = $pdf->getPages();
                 $rubrics = $this->parseCoRubricsFromPages($pages);
                 $schedule = $this->parseCoScheduleFromPages($pages);
+                $evaluationLos = $this->parseCoEvaluationLosFromPages($pages);
 
                 // Fallback regex parsing if coordinate-based extraction found no rows
                 if (empty($rubrics)) {
@@ -362,7 +368,199 @@ class PageController extends Controller
             'rubrics' => $rubrics,
             'topics' => $topics,
             'schedule' => $schedule,
+            'evaluation_los' => $evaluationLos,
         ];
+    }
+
+    /**
+     * Try extracting MID EXAM / FINAL EXAM LOs from Section 8 (Evaluation).
+     */
+    private function parseCoEvaluationLosFromPages(array $pages): array
+    {
+        $result = ['UTS' => [], 'UAS' => []];
+        $inEval = false;
+
+        foreach ($pages as $page) {
+            try {
+                $dataTm = $page->getDataTm();
+            } catch (\Throwable $e) {
+                continue;
+            }
+
+            $items = [];
+            foreach ($dataTm as $entry) {
+                $x = (float) ($entry[0][4] ?? 0);
+                $y = (float) ($entry[0][5] ?? 0);
+                $txt = trim(str_replace("\xC2\xA0", ' ', (string) ($entry[1] ?? '')));
+                if ($txt !== '') {
+                    $items[] = ['x' => $x, 'y' => $y, 'text' => $txt];
+                }
+            }
+
+            $loCols = [];
+            $midYs = [];
+            $finalYs = [];
+
+            foreach ($items as $it) {
+                $t = $it['text'];
+                if (preg_match('/^8\.\s+Evaluation/i', $t)) {
+                    $inEval = true;
+                    continue;
+                }
+                if ($inEval && preg_match('/^9\.\s+Assessment/i', $t)) {
+                    $inEval = false;
+                    break;
+                }
+                if (!$inEval) {
+                    continue;
+                }
+                if ($it['x'] > 250 && preg_match('/^\d+$/', $t)) {
+                    $loCols[$t] = $it['x'];
+                } elseif (preg_match('/MID\s*EXAM/i', $t)) {
+                    $midYs[] = $it['y'];
+                } elseif (preg_match('/FINAL\s*EXAM/i', $t)) {
+                    $finalYs[] = $it['y'];
+                }
+            }
+
+            if ($loCols && ($midYs || $finalYs)) {
+                // 1. Check embedded PDF image icons (e.g. checkmark 13x13 vs dash 10x13) in Contents stream
+                $contents = $page->get('Contents');
+                $rawStream = is_array($contents)
+                    ? implode("\n", array_map(fn ($c) => $c->getContent(), $contents))
+                    : ($contents ? $contents->getContent() : '');
+
+                $iconCalls = [];
+                if ($rawStream !== '' && preg_match_all('/([\d.\-]+)\s+[\d.\-]+\s+[\d.\-]+\s+([\d.\-]+)\s+([\d.\-]+)\s+([\d.\-]+)\s+cm\s+\/(\S+)\s+Do/s', $rawStream, $imgMatches, PREG_SET_ORDER)) {
+                    foreach ($imgMatches as $im) {
+                        $w = (float) $im[1];
+                        $h = (float) $im[2];
+                        if ($w >= 8 && $w <= 22 && $h >= 8 && $h <= 22) {
+                            $iconCalls[] = ['w' => $w, 'x' => (float) $im[3], 'y' => (float) $im[4], 'name' => $im[5]];
+                        }
+                    }
+                }
+
+                if ($iconCalls) {
+                    $maxW = max(array_column($iconCalls, 'w'));
+                    $minW = min(array_column($iconCalls, 'w'));
+                    foreach (['UTS' => $midYs, 'UAS' => $finalYs] as $kind => $ys) {
+                        foreach ($ys as $rowY) {
+                            foreach ($iconCalls as $ic) {
+                                if (abs($ic['y'] - $rowY) > 8.0) {
+                                    continue;
+                                }
+                                // Checked box icon is wider (13x13) than dash icon (10x13)
+                                $isChecked = ($maxW > $minW) ? ($ic['w'] >= $maxW - 0.5) : true;
+                                if (!$isChecked) {
+                                    continue;
+                                }
+                                $bestLo = null;
+                                $bestDist = 18.0;
+                                foreach ($loCols as $loNum => $colX) {
+                                    $d = abs($ic['x'] - $colX);
+                                    if ($d < $bestDist) {
+                                        $bestDist = $d;
+                                        $bestLo = $loNum;
+                                    }
+                                }
+                                if ($bestLo !== null && !in_array($bestLo, $result[$kind], true)) {
+                                    $result[$kind][] = $bestLo;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Fallback: text-based checkmarks in getDataTm()
+                foreach (['UTS' => $midYs, 'UAS' => $finalYs] as $kind => $ys) {
+                    if (!empty($result[$kind])) {
+                        continue;
+                    }
+                    foreach ($ys as $rowY) {
+                        foreach ($items as $it) {
+                            if (abs($it['y'] - $rowY) > 6.0) {
+                                continue;
+                            }
+                            if (preg_match('/^[✓✔√xX●•vV]$/u', $it['text'])) {
+                                $bestLo = null;
+                                $bestDist = 18.0;
+                                foreach ($loCols as $loNum => $colX) {
+                                    $d = abs($it['x'] - $colX);
+                                    if ($d < $bestDist) {
+                                        $bestDist = $d;
+                                        $bestLo = $loNum;
+                                    }
+                                }
+                                if ($bestLo !== null && !in_array($bestLo, $result[$kind], true)) {
+                                    $result[$kind][] = $bestLo;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        sort($result['UTS'], SORT_NATURAL);
+        sort($result['UAS'], SORT_NATURAL);
+
+        return $result;
+    }
+
+    /**
+     * Determine default LO numbers for UTS/UAS from CO Evaluation (first) or Schedule (fallback).
+     */
+    private function defaultExamLosFromCo(?array $extractedCo, ?string $examKind): array
+    {
+        if (!$extractedCo || !$examKind) {
+            return [];
+        }
+
+        $evalLos = $extractedCo['evaluation_los'][$examKind] ?? [];
+        if (!empty($evalLos)) {
+            return array_values(array_unique(array_map(fn ($n) => 'LO' . preg_replace('/\D+/', '', (string) $n), $evalLos)));
+        }
+
+        $schedule = $extractedCo['schedule'] ?? [];
+        if (empty($schedule)) {
+            return [];
+        }
+
+        $sks = $extractedCo['info']['sks'] ?? null;
+        if (!$sks) {
+            $maxSession = 0;
+            foreach ($schedule as $group) {
+                foreach ($group['rows'] ?? [] as $row) {
+                    $maxSession = max($maxSession, (int) ($row['session'] ?? 0));
+                }
+            }
+            $sks = $maxSession > 14 ? 4 : 2;
+        }
+
+        if ($examKind === 'UTS') {
+            [$minS, $maxS] = $sks >= 4 ? [1, 14] : [1, 7];
+        } else {
+            [$minS, $maxS] = $sks >= 4 ? [15, 26] : [8, 13];
+        }
+
+        $found = [];
+        foreach ($schedule as $group) {
+            foreach ($group['rows'] ?? [] as $row) {
+                $sess = (int) ($row['session'] ?? 0);
+                if ($sess < $minS || $sess > $maxS) {
+                    continue;
+                }
+                foreach ($row['los'] ?? [] as $loText) {
+                    if (preg_match('/(\d+)/', (string) $loText, $m)) {
+                        $found[(int) $m[1]] = 'LO' . ((int) $m[1]);
+                    }
+                }
+            }
+        }
+        ksort($found);
+
+        return array_values($found);
     }
 
     /**
@@ -1382,6 +1580,14 @@ class PageController extends Controller
                 if ($ext === 'pdf') {
                     $extractedCo = $this->parseCourseOutlinePdf(Storage::path($coDocument->file_path));
                 }
+            }
+        }
+
+        if (!$draft && $extractedCo) {
+            $examKind = $this->detectExamKindForPeriod($period) ?? 'UTS';
+            $defaultLos = $this->defaultExamLosFromCo($extractedCo, $examKind);
+            if (!empty($defaultLos)) {
+                $sections[0]['lo'] = $defaultLos;
             }
         }
 
@@ -2940,11 +3146,16 @@ class PageController extends Controller
                 $errors[] = "Section {$n} needs at least one question.";
             }
 
+            $coveredQuestionLos = [];
             foreach ($section['questions'] as $j => $q) {
                 $m = $j + 1;
                 $hasSubqs = !empty($q['subquestions']);
                 $qPoints = (float) ($q['points'] ?? 0);
                 $totalPoints += $qPoints;
+
+                foreach ($q['lo'] ?? [] as $qLoVal) {
+                    $coveredQuestionLos[] = (string) $qLoVal;
+                }
 
                 $qTextPlain = trim(html_entity_decode(strip_tags((string) $q['question']), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
                 if ($qTextPlain === '' && !str_contains((string) $q['question'], '<img')) {
@@ -2985,6 +3196,13 @@ class PageController extends Controller
                     if ($qPoints > 0 && round($subqPointsTotal, 2) != round($qPoints, 2)) {
                         $errors[] = "Subquestions for Question {$n}.{$m} total {$subqPointsTotal} points, which must equal Question {$n}.{$m} points ({$qPoints}).";
                     }
+                }
+            }
+
+            if (!empty($section['lo'])) {
+                $missingSectionLos = array_diff(array_map('strval', $section['lo']), array_unique($coveredQuestionLos));
+                if ($missingSectionLos) {
+                    $errors[] = "Section {$n} must cover all selected Section LOs in its questions (missing: " . implode(', ', $missingSectionLos) . ").";
                 }
             }
         }

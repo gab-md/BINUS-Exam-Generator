@@ -211,9 +211,31 @@
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach($rubrics as $rubric)
+                    @php
+                        $rubricList = array_values($rubrics);
+                        $rubricCount = count($rubricList);
+                    @endphp
+                    @for($idx = 0; $idx < $rubricCount; $idx++)
+                        @php
+                            $rubric = $rubricList[$idx];
+                            $curLo = $rubric['lo'] ?? '';
+                            $prevLo = $idx > 0 ? ($rubricList[$idx - 1]['lo'] ?? '') : null;
+                            $isFirstInGroup = ($prevLo === null || strcasecmp($curLo, $prevLo) !== 0);
+                            $rowspan = 1;
+                            if ($isFirstInGroup) {
+                                for ($j = $idx + 1; $j < $rubricCount; $j++) {
+                                    if (strcasecmp($rubricList[$j]['lo'] ?? '', $curLo) === 0) {
+                                        $rowspan++;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
+                        @endphp
                         <tr>
-                            <td align="center" style="vertical-align: middle;"><strong>{{ $rubric['lo'] }}</strong></td>
+                            @if($isFirstInGroup)
+                                <td align="center" rowspan="{{ $rowspan }}" style="vertical-align: middle; background: #fff;"><strong>{{ $curLo }}</strong></td>
+                            @endif
                             <td style="vertical-align: top;">{{ $rubric['indicator'] }}</td>
                             @if(!empty($rubric['excellent']) || !empty($rubric['good']) || !empty($rubric['average']) || !empty($rubric['poor']))
                                 <td style="vertical-align: top; font-size: 0.92em;">{{ $rubric['excellent'] ?? '' }}</td>
@@ -224,7 +246,7 @@
                                 <td colspan="4" style="vertical-align: top; font-size: 0.92em; color: #4a5568;">{{ $rubric['proficiency_summary'] ?? '' }}</td>
                             @endif
                         </tr>
-                    @endforeach
+                    @endfor
                 </tbody>
             </table>
         </div>
