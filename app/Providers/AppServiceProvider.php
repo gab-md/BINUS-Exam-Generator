@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use App\Models\CoursePicAssignment;
 use App\Models\LecturerNotification;
+use App\Support\AcademicPeriod;
 use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 
@@ -42,36 +43,9 @@ class AppServiceProvider extends ServiceProvider
             $notifications = collect();
             $multiPics = collect();
 
-            // Calculate academic period based on server date/time:
-            // Months 3 - 8 : Even (Academic Year: [Year-1]/[Year])
-            // Months 9 - 2 : Odd (Months 9-12: [Year]/[Year+1], Months 1-2: [Year-1]/[Year])
-            $serverNow = now();
-            $month = (int) $serverNow->format('n');
-            $year = (int) $serverNow->format('Y');
-
-            if ($month >= 3 && $month <= 8) {
-                $curSem = 'Genap';
-                $curAy = ($year - 1) . '/' . $year;
-                $curBaseYear = $year - 1;
-            } else {
-                $curSem = 'Ganjil';
-                $curAy = ($month >= 9) ? $year . '/' . ($year + 1) : ($year - 1) . '/' . $year;
-                $curBaseYear = ($month >= 9) ? $year : ($year - 1);
-            }
-            $currentPeriodValue = "Semester {$curSem} {$curAy}";
-
-            // Generate academic period options (2 years back to 2 years ahead)
-            $academicPeriods = [];
-            for ($offset = -2; $offset <= 2; $offset++) {
-                $y = $curBaseYear + $offset;
-                $ay = $y . '/' . ($y + 1);
-                $academicPeriods[] = "Semester Ganjil {$ay}";
-                $academicPeriods[] = "Semester Genap {$ay}";
-            }
-
-            // Save selected academic period from query string or session
-            $selectedPeriod = request('academic_period', session('academic_period', $currentPeriodValue));
-            session(['academic_period' => $selectedPeriod]);
+            $academicPeriods = AcademicPeriod::options();
+            $currentPeriodValue = $academicPeriods[0];
+            $selectedPeriod = AcademicPeriod::selected();
 
             if ($ready) {
                 $notifications = LecturerNotification::where('user_id', $user->id)
@@ -90,5 +64,20 @@ class AppServiceProvider extends ServiceProvider
 
             $view->with(compact('notifications', 'multiPics', 'academicPeriods', 'selectedPeriod', 'currentPeriodValue'));
         });
+    }
+
+    public static function selected(): string
+    {
+        $options = self::options();
+        $period = request()->filled('academic_period')
+            ? (string) request('academic_period')
+            : session('academic_period');
+
+        if (!in_array($period, $options, true)){
+            $period = $options[0];
+        }
+        session(['academic_period' => $period]);
+
+        return $period;
     }
 }

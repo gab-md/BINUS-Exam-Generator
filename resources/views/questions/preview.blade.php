@@ -195,8 +195,9 @@
 <div style="margin-left:2.7mm">
     <p>Learning Outcome for {{ $courseName }}</p>
     <div style="height:3mm"></div>
+    @php $italicLo = $h['classProgram'] === 'Regular'; @endphp
     @foreach($los as $no => $desc)
-        <p>LO {{ $no }} @if($desc !== null): {{ $desc }}@endif</p>
+        <p>LO {{ $no }} @if($desc !== null): @if($italicLo)<i>{{ $desc }}</i>@else{{ $desc }}@endif @endif</p>
     @endforeach
     <div style="height:4mm"></div>
 

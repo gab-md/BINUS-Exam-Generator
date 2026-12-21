@@ -238,7 +238,7 @@ class ExamPaperDocx
         self::form($section, $h);
 
         $section->addPageBreak();
-        self::questions($section, $paper, $los, $courseName);
+        self::questions($section, $paper, $los, $courseName, $h['classProgram']);
 
         $base = tempnam(sys_get_temp_dir(), 'exam');
         $tmp = $base . '.docx';
@@ -528,13 +528,18 @@ class ExamPaperDocx
     }
 
     // LOs and questions
-    private static function questions(AbstractContainer $section, array $paper, array $los, string $courseName): void
+    private static function questions(AbstractContainer $section, array $paper, array $los, string $courseName, ?string $classProgram): void
     {
         $indent = ['indentation' => ['left' => self::mm(2.7)]];
         $section->addText('Learning Outcome for ' . $courseName, [], $indent);
         $section->addTextBreak(1, ['size' => 6]);
         foreach ($los as $no => $desc){
-            $section->addText('LO ' . $no . ($desc !== null ? ' : ' . $desc : ''), [], $indent);
+            $run = $section->addTextRun($indent);
+            $run->addText('LO ' . $no);
+            if ($desc !== null){
+                $run->addText(' : ');
+                $run->addText($desc, ['italic' => $classProgram === 'Regular']);
+            }
         }
         $section->addTextBreak(1, ['size' => 8]);
 

@@ -202,7 +202,7 @@ class ExamPaperPreview
         }
         sort($nums);
 
-        return '[LO ' . ($nums ? implode(', ', $nums) : '-') . ' – ' . self::num($points) . ' Points]';
+        return '[LO ' . ($nums ? implode(', ', $nums) : '-') . ', ' . self::num($points) . ' Points]';
     }
 
     public static function buildPaper(array $sections, array $svgs, ?string $imageDir): array

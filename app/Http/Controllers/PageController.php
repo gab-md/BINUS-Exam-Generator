@@ -13,6 +13,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
+use App\Support\AcademicPeriod;
 use App\Support\ExamPaperPreview;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\HeaderUtils;
@@ -30,30 +31,7 @@ class PageController extends Controller
 
     public function currentAcademicPeriod(): string
     {
-        if (request()->filled('academic_period')) {
-            $period = (string) request('academic_period');
-            session(['academic_period' => $period]);
-
-            return $period;
-        }
-
-        if (session()->has('academic_period')) {
-            return session('academic_period');
-        }
-
-        $serverNow = now();
-        $month = (int) $serverNow->format('n');
-        $year = (int) $serverNow->format('Y');
-
-        if ($month >= 3 && $month <= 8) {
-            $curSem = 'Genap';
-            $curAy = ($year - 1) . '/' . $year;
-        } else {
-            $curSem = 'Ganjil';
-            $curAy = ($month >= 9) ? $year . '/' . ($year + 1) : ($year - 1) . '/' . $year;
-        }
-
-        return "Semester {$curSem} {$curAy}";
+        return AcademicPeriod::selected();
     }
 
     public function documents()
@@ -133,6 +111,19 @@ class PageController extends Controller
         $file = $request->file('file');
         $period = $this->currentAcademicPeriod();
         $courseId = $validated['course_id'] ?? null;
+
+        if ($validated['type'] === 'DDPS'){
+            $parsed = $this->parseDdpsFile($file->getRealPath(), strtolower($file->getClientOriginalExtension()));
+            $ddpsPeriod = AcademicPeriod::fromDdps($parsed['header']['academic_period'] ?? null);
+
+            if ($ddpsPeriod){
+                if (!in_array($ddpsPeriod, AcademicPeriod::options(), true)){
+                    return back()->withErrors(['file' => 'This DDPS is for a past academic period.']);
+                }
+                $period = $ddpsPeriod;
+                session(['academic_period' => $period]);
+            }
+        }
 
         // If it's a CO document and course_id wasn't manually selected, or if user uploaded PDF:
         // try to auto-detect course from the PDF content if possible
