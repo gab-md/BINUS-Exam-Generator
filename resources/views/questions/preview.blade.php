@@ -193,18 +193,23 @@
 {{-- LO & Exam Questions --}}
 <pagebreak />
 <div style="margin-left:2.7mm">
-    <p>Learning Outcome for {{ $courseName }}</p>
+    <p class="serif"><strong><em>Learning Outcome</em></strong></p>
     <div style="height:3mm"></div>
     @php $italicLo = $h['classProgram'] === 'Regular'; @endphp
-    @foreach($los as $no => $desc)
-        <p>LO {{ $no }} @if($desc !== null): @if($italicLo)<i>{{ $desc }}</i>@else{{ $desc }}@endif @endif</p>
-    @endforeach
-    <div style="height:4mm"></div>
+    <table class="serif" style="width:100%;">
+        @foreach($los as $no => $desc)
+            <tr>
+                <td style="width:14mm; vertical-align:top; padding:0.3mm 0;"><strong>LO {{ $no }}:</strong></td>
+                <td style="vertical-align:top; padding:0.3mm 0;">@if($desc !== null)@if($italicLo)<i>{{ $desc }}</i>@else{{ $desc }}@endif @endif</td>
+            </tr>
+        @endforeach
+    </table>
+    <div style="height:5mm"></div>
 
     @foreach($paper as $section)
         @if(!$loop->first)<div style="height: 6mm;"></div>@endif
         <table class="q" style="margin-bottom:3mm">
-            <tr><td class="no">{{ $section['roman'] }}.</td><td>{{ $section['title'] }} ({{ $section['percent'] }}%)</td></tr>
+            <tr><td class="no" style="padding-bottom:2mm;"><strong>{{ $section['roman'] }}.</strong></td><td style="padding-bottom:2mm;"><strong>{{ $section['title'] }} ({{ $section['percent'] }}%)</strong></td></tr>
             @foreach($section['questions'] as $q)
                 <tr><td></td><td>
                     <table class="q"><tr>

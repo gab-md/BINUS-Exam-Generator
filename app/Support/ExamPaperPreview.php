@@ -202,7 +202,7 @@ class ExamPaperPreview
         }
         sort($nums);
 
-        return '[LO ' . ($nums ? implode(', ', $nums) : '-') . ', ' . self::num($points) . ' Points]';
+        return '[LO ' . ($nums ? implode(', ', $nums) : '-') . ' – ' . self::num($points) . ' points]';
     }
 
     public static function buildPaper(array $sections, array $svgs, ?string $imageDir): array
@@ -221,7 +221,7 @@ class ExamPaperPreview
                 $stem = self::cleanHtml((string) ($q['question'] ?? ''), $svgs, $imageDir);
                 $qs[] = [
                     'no' => $j + 1,
-                    'html' => $subs ? $stem : self::prependLabel($stem, self::label($q['lo'] ?? [], $q['points'] ?? 0)),
+                    'html' => self::prependLabel($stem, self::label($q['lo'] ?? [], $q['points'] ?? 0)),
                     'subs' => $subs,
                 ];
             }
@@ -252,7 +252,7 @@ class ExamPaperPreview
 
     public static function prependLabel(string $html, string $label): string
     {
-        $label = htmlspecialchars($label, ENT_QUOTES, 'UTF-8');
+        $label = '<strong>' . htmlspecialchars($label, ENT_QUOTES, 'UTF-8') . '</strong>';
         if (preg_match('/<(?:img|table)\b/i', $html)){
             return '<p>' . $label . '</p>' . $html;
         }

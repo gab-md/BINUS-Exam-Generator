@@ -531,17 +531,16 @@ class ExamPaperDocx
     private static function questions(AbstractContainer $section, array $paper, array $los, string $courseName, ?string $classProgram): void
     {
         $indent = ['indentation' => ['left' => self::mm(2.7)]];
-        $section->addText('Learning Outcome for ' . $courseName, [], $indent);
-        $section->addTextBreak(1, ['size' => 6]);
+        $section->addText('Learning Outcome', ['name' => self::TNR, 'bold' => true, 'italic' => true], $indent);
+        $section->addTextBreak(1, ['size' => 8]);
         foreach ($los as $no => $desc){
             $run = $section->addTextRun($indent);
-            $run->addText('LO ' . $no);
+            $run->addText('LO ' . $no . ':  ', ['name' => self::TNR, 'bold' => true]);
             if ($desc !== null){
-                $run->addText(' : ');
-                $run->addText($desc, ['italic' => $classProgram === 'Regular']);
+                $run->addText($desc, ['name' => self::TNR, 'italic' => $classProgram === 'Regular']);
             }
         }
-        $section->addTextBreak(1, ['size' => 8]);
+        $section->addTextBreak(2, ['size' => 10]);
 
         // Grid
         $g = [8, 8, 8];
@@ -556,9 +555,9 @@ class ExamPaperDocx
             }
 
             $r = $t->addRow();
-            self::cell($r, $g[0], '', [0, 0, 0, 0])->addText($s['roman'] . '.');
+            self::cell($r, $g[0], '', [0, 0, 0, 0])->addText($s['roman'] . '.', ['bold' => true]);
             self::cell($r, $g[1] + $g[2] + $textW, '', [0, 0, 0, 0], ['gridSpan' => 3])
-                ->addText($s['title'] . ' (' . $s['percent'] . '%)');
+                ->addText($s['title'] . ' (' . $s['percent'] . '%)', ['bold' => true]);
 
             foreach ($s['questions'] as $q){
                 $r = $t->addRow();
