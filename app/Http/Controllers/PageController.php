@@ -2029,7 +2029,7 @@ class PageController extends Controller
         [$item, $info] = $this->ddpsContextFor($assignment);
         $header = ExamPaperPreview::header($item, $info, $this->campusesFor($item));
 
-        $paper = ExamPaperPreview::buildPaper($sections, $svgs, Storage::disk('public')->path('question-images'));
+        $paper = ExamPaperPreview::buildPaper($sections, $svgs, Storage::disk('public')->path('question-images'), $header['classProgram']);
         $los = $this->loDescriptionsFor($assignment->course_id, ExamPaperPreview::usedLos($sections));
 
         $user = auth()->user();
@@ -2142,7 +2142,7 @@ class PageController extends Controller
         $header = ExamPaperPreview::header($item, $info, $this->campusesFor($item));
 
         $sections = \App\Support\ExamPaperDocx::embedFormulaImages($sections, $pngs);
-        $paper = ExamPaperPreview::buildPaper($sections, [], Storage::disk('public')->path('question-images'));
+        $paper = ExamPaperPreview::buildPaper($sections, [], Storage::disk('public')->path('question-images'), $header['classProgram']);
         $los = $this->loDescriptionsFor($assignment->course_id, ExamPaperPreview::usedLos($sections));
 
         $user = auth()->user();

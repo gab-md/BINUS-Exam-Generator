@@ -192,20 +192,22 @@ class ExamPaperPreview
         return rtrim(rtrim(number_format((float) $v, 2, '.', ''), '0'), '.') ?: '0';
     }
 
-    public static function label(array $lo, $points): string
+    public static function label(array $lo, $points, ?string $classProgram = null): string
     {
         $nums = [];
-        foreach ($lo as $l) {
+        foreach ($lo as $l){
             if (preg_match('/(\d+)/', (string) $l, $m)){
                 $nums[] = (int) $m[1];
             }
         }
         sort($nums);
 
-        return '[LO ' . ($nums ? implode(', ', $nums) : '-') . ' – ' . self::num($points) . ' points]';
+        $unit = $classProgram === 'Regular' ? 'poin' : 'points';
+
+        return '[LO ' . ($nums ? implode(', ', $nums) : '-') . ', ' . self::num($points) . ' ' . $unit . ']';
     }
 
-    public static function buildPaper(array $sections, array $svgs, ?string $imageDir): array
+    public static function buildPaper(array $sections, array $svgs, ?string $imageDir, ?string $classProgram = null): array
     {
         $paper = [];
         foreach (array_values($sections) as $i => $s){
@@ -215,13 +217,13 @@ class ExamPaperPreview
                 foreach (array_values($q['subquestions'] ?? []) as $k => $sq){
                     $subs[] = [
                         'letter' => chr(97 + $k % 26),
-                        'html' => self::prependLabel(self::cleanHtml((string) ($sq['text'] ?? ''), $svgs, $imageDir), self::label($sq['lo'] ?? [], $sq['points'] ?? 0)),
+                        'html' => self::prependLabel(self::cleanHtml((string) ($sq['text'] ?? ''), $svgs, $imageDir), self::label($sq['lo'] ?? [], $sq['points'] ?? 0, $classProgram)),
                     ];
                 }
                 $stem = self::cleanHtml((string) ($q['question'] ?? ''), $svgs, $imageDir);
                 $qs[] = [
                     'no' => $j + 1,
-                    'html' => self::prependLabel($stem, self::label($q['lo'] ?? [], $q['points'] ?? 0)),
+                    'html' => $subs ? $stem : self::prependLabel($stem, self::label($q['lo'] ?? [], $q['points'] ?? 0, $classProgram)),
                     'subs' => $subs,
                 ];
             }
@@ -252,15 +254,7 @@ class ExamPaperPreview
 
     public static function prependLabel(string $html, string $label): string
     {
-        $label = '<strong>' . htmlspecialchars($label, ENT_QUOTES, 'UTF-8') . '</strong>';
-        if (preg_match('/<(?:img|table)\b/i', $html)){
-            return '<p>' . $label . '</p>' . $html;
-        }
-        if (preg_match('/^\s*<p[^>]*>/i', $html)){
-            return preg_replace('/^\s*(<p[^>]*>)/i', '$1' . $label . ' ', $html, 1);
-        }
-
-        return '<p>' . $label . '</p>' . $html;
+        return '<p>' . htmlspecialchars($label, ENT_QUOTES, 'UTF-8') . '</p>' . $html;
     }
 
     private const ALLOWED = ['p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'sub', 'sup', 'ol', 'ul', 'li', 'table', 'thead', 'tbody',
