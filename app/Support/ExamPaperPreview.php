@@ -254,7 +254,7 @@ class ExamPaperPreview
 
     public static function prependLabel(string $html, string $label): string
     {
-        return '<p>' . htmlspecialchars($label, ENT_QUOTES, 'UTF-8') . '</p>' . $html;
+        return '<p><strong>' . htmlspecialchars($label, ENT_QUOTES, 'UTF-8') . '</strong></p>' . $html;
     }
 
     private const ALLOWED = ['p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'sub', 'sup', 'ol', 'ul', 'li', 'table', 'thead', 'tbody',
